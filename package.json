@@ -1,0 +1,20 @@
+{
+  "name": "erp-central",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:backend": "npm --prefix backend run dev",
+    "build": "npm --prefix frontend run build",
+    "start": "npm --prefix frontend run start",
+    "typecheck": "npm --prefix frontend run typecheck && npm --prefix backend run typecheck",
+    "lint": "npm --prefix frontend run lint",
+    "lint:fix": "npm --prefix frontend run lint:fix",
+    "test": "npm --prefix frontend run test",
+    "e2e": "npm --prefix frontend run e2e"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11"
+  }
+}
