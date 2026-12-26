@@ -14,7 +14,7 @@ import {
   User,
   type UserDoc,
 } from "../models/user.model.ts";
-import { hashPassword } from "../utils/hash.ts";
+import { hashPassword, verifyPassword } from "../utils/hash.ts";
 import { paginate, toDto } from "../utils/paginate.ts";
 
 export async function listUsers(req: AuthedRequest, res: Response) {
@@ -261,7 +261,7 @@ export async function uploadMyAvatar(req: AuthedRequest, res: Response) {
 export async function changeMyPassword(req: AuthedRequest, res: Response) {
   const { currentPassword, newPassword } = req.body ?? {};
   const user = await User.findById(req.user!._id);
-  if (!user || user.passwordHash !== hashPassword(String(currentPassword ?? ""))) {
+  if (!user || !verifyPassword(String(currentPassword ?? ""), user.passwordHash)) {
     res.status(400).json({
       error: {
         code: "INVALID_PASSWORD",

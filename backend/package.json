@@ -9,12 +9,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "bullmq": "^6.9.1",
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "imapflow": "^2.15.1",
+    "ioredis": "^6.2.0",
     "mailparser": "^3.15.7",
     "mongoose": "^9.13.5",
-    "nodemailer": "^10.6.10"
+    "nodemailer": "^10.6.10",
+    "sanitize-html": "^2.19.0"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.8",
@@ -22,6 +28,7 @@
     "@types/mailparser": "^3.10.0",
     "@types/node": "^22.15.0",
     "@types/nodemailer": "^8.0.2",
+    "@types/sanitize-html": "^2.16.2",
     "typescript": "^5.8.3"
   }
 }

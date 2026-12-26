@@ -29,7 +29,7 @@ const emailSchema = new Schema(
     messageId: { type: String, index: true, sparse: true, default: null },
     websiteId: { type: Schema.Types.ObjectId, ref: "Website", required: true },
     fromName: { type: String, default: null },
-    fromEmail: { type: String, required: true },
+    fromEmail: { type: String, required: true, index: true },
     toEmail: { type: String, required: true },
     subject: { type: String, required: true },
     snippet: { type: String, default: "" },
@@ -59,5 +59,11 @@ const emailSchema = new Schema(
   },
   { timestamps: true },
 );
+
+emailSchema.index({ receivedAt: -1 });
+emailSchema.index({ websiteId: 1, department: 1, receivedAt: -1 });
+emailSchema.index({ assigneeId: 1, receivedAt: -1 });
+emailSchema.index({ teamId: 1, receivedAt: -1 });
+emailSchema.index({ label: 1, replyStatus: 1, receivedAt: -1 });
 
 export const Email = mongoose.models.Email || mongoose.model("Email", emailSchema);

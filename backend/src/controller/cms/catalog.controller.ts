@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import type { Request, Response } from "express";
 import { Brand, Category, Product } from "../../models/cms/cms.model.ts";
-import { paginate, toDto, toDtoList } from "../../utils/paginate.ts";
+import {
+  buildPaginatedResponse,
+  paginate,
+  parsePagination,
+  toDto,
+  toDtoList,
+} from "../../utils/paginate.ts";
 
 export async function listProducts(req: Request, res: Response) {
   const q = String(req.query.q ?? "").trim();
@@ -14,8 +20,19 @@ export async function listProducts(req: Request, res: Response) {
     ];
   }
 
-  const items = await Product.find(filter).sort({ updatedAt: -1 }).lean();
-  res.json(paginate(toDtoList(items as unknown as Record<string, unknown>[]), req.query.page, req.query.limit));
+  const { page, limit, skip } = parsePagination(req.query.page, req.query.limit);
+  const [items, total] = await Promise.all([
+    Product.find(filter).sort({ updatedAt: -1 }).skip(skip).limit(limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  res.json(
+    buildPaginatedResponse(
+      toDtoList(items as unknown as Record<string, unknown>[]),
+      total,
+      page,
+      limit,
+    ),
+  );
 }
 
 export async function createProduct(req: Request, res: Response) {
@@ -30,7 +47,7 @@ export async function updateProduct(req: Request, res: Response) {
   const item = await Product.findOneAndUpdate(
     { _id: req.params.itemId, websiteId: req.params.id },
     { $set: req.body ?? {} },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!item) {
@@ -81,7 +98,7 @@ export async function updateCategory(req: Request, res: Response) {
   const item = await Category.findOneAndUpdate(
     { _id: req.params.itemId, websiteId: req.params.id },
     { $set: req.body ?? {} },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!item) {
@@ -121,7 +138,7 @@ export async function updateBrand(req: Request, res: Response) {
   const item = await Brand.findByIdAndUpdate(
     req.params.id,
     { $set: req.body ?? {} },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!item) {

@@ -31,4 +31,5 @@ export const env = {
   imapHost: process.env.IMAP_HOST ?? "imap.gmail.com",
   imapPort: Number(process.env.IMAP_PORT ?? 993),
   appPassword: process.env.APP_PASSWORD ?? "",
+  redisUrl: process.env.REDIS_URL ?? "",
 };

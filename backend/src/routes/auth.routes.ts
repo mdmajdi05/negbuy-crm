@@ -10,14 +10,15 @@ import {
   verifyOtp,
 } from "../controller/auth.controller.ts";
 import { requireAuth } from "../middleware/auth.ts";
+import { authRateLimiter } from "../middleware/rateLimit.ts";
 
 export const authRouter = Router();
 
-authRouter.post("/login", login);
+authRouter.post("/login", authRateLimiter, login);
 authRouter.get("/me", requireAuth, getMe);
 authRouter.post("/refresh", refreshSession);
 authRouter.post("/logout", logout);
-authRouter.post("/verify-otp", verifyOtp);
-authRouter.post("/resend-otp", resendOtp);
-authRouter.post("/set-password", setPassword);
-authRouter.post("/forgot-password", forgotPassword);
+authRouter.post("/verify-otp", authRateLimiter, verifyOtp);
+authRouter.post("/resend-otp", authRateLimiter, resendOtp);
+authRouter.post("/set-password", authRateLimiter, setPassword);
+authRouter.post("/forgot-password", authRateLimiter, forgotPassword);

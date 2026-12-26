@@ -36,7 +36,7 @@ export async function updateWebsite(req: Request, res: Response) {
   const site = await Website.findByIdAndUpdate(
     req.params.id,
     { $set: req.body ?? {} },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!site) {

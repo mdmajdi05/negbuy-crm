@@ -1,5 +1,6 @@
 import type { Response } from "express";
 import type { AuthedRequest } from "../../middleware/auth.ts";
+import { recordAuditLog } from "../../models/auditLog.model.ts";
 import { Mailbox, Website } from "../../models/cms/cms.model.ts";
 import { Email } from "../../models/crm/email.model.ts";
 import { Task } from "../../models/crm/task.model.ts";
@@ -132,6 +133,19 @@ export async function assignWebsiteLeader(req: AuthedRequest, res: Response) {
     );
     updatedEmailsCount = result.modifiedCount ?? 0;
   }
+
+  await recordAuditLog(req, {
+    action: "DOMAIN_ROUTE_UPDATED",
+    targetType: "Website",
+    targetId: String(website._id),
+    details: {
+      domain: website.domain,
+      department,
+      leaderId: String(leader._id),
+      leaderName: leader.name,
+      updatedEmailsCount,
+    },
+  });
 
   res.json({
     data: {

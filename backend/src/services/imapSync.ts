@@ -1,10 +1,13 @@
 import { ImapFlow } from "imapflow";
-import { simpleParser } from "mailparser";
+import { type ParsedMail, simpleParser } from "mailparser";
+import sanitizeHtml from "sanitize-html";    // remove unsafe <script> tags from incoming email
 import { env } from "../config/env.ts";
 import { Mailbox, Website } from "../models/cms/cms.model.ts";
 import { Email } from "../models/crm/email.model.ts";
+import { SyncState } from "../models/crm/syncState.model.ts";
 
 let isSyncing = false;
+const BATCH_SIZE = 50;
 
 export function isImapConfigured(): boolean {
   return Boolean(
@@ -18,10 +21,76 @@ export function isImapConfigured(): boolean {
 }
 
 function stripDangerousHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-    .replace(/on\w+="[^"]*"/gi, "")
-    .replace(/on\w+='[^']*'/gi, "");
+  return sanitizeHtml(rawHtml, {
+    allowedTags: [
+      "p",
+      "br",
+      "b",
+      "strong",
+      "i",
+      "em",
+      "u",
+      "a",
+      "ul",
+      "ol",
+      "li",
+      "blockquote",
+      "pre",
+      "code",
+      "hr",
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
+      "table",
+      "thead",
+      "tbody",
+      "tr",
+      "th",
+      "td",
+      "div",
+      "span",
+      "img",
+    ],
+    allowedAttributes: {
+      a: ["href", "target", "rel"],
+      img: ["src", "alt", "width", "height"],
+      "*": ["style", "class"],
+    },
+    allowedSchemes: ["http", "https", "mailto", "data"],
+    disallowedTagsMode: "discard",
+  });
+}
+
+function extractAddressesFromHeaderVal(val: unknown): string[] {
+  if (!val) return [];
+  if (typeof val === "string") {
+    return val.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g)?.map((e) => e.toLowerCase()) ?? [];
+  }
+  if (Array.isArray(val)) {
+    return val.flatMap((item) => extractAddressesFromHeaderVal(item));
+  }
+  if (typeof val === "object" && "value" in val && Array.isArray((val as { value: unknown }).value)) {
+    return (val as { value: Array<{ address?: string }> }).value
+      .map((v) => (v.address ?? "").toLowerCase())
+      .filter(Boolean);
+  }
+  if (typeof val === "object" && "text" in val) {
+    return extractAddressesFromHeaderVal((val as { text: unknown }).text);
+  }
+  return [];
+}
+
+function extractTargetAddresses(parsed: ParsedMail): string[] {
+  const headerKeys = ["x-original-to", "delivered-to", "x-forwarded-to", "envelope-to"];
+  const fromHeaders = headerKeys.flatMap((k) =>
+    extractAddressesFromHeaderVal(parsed.headers.get(k)),
+  );
+  const fromTo = extractAddressesFromHeaderVal(parsed.to);
+  const fromCc = extractAddressesFromHeaderVal(parsed.cc);
+  return Array.from(new Set([...fromHeaders, ...fromTo, ...fromCc]));
 }
 
 export async function syncInboxOnce(): Promise<{ imported: number; skipped: number }> {
@@ -29,11 +98,13 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
     return { imported: 0, skipped: 0 };
   }
 
-  const [activeMailboxes, websites] = await Promise.all([
+  const accountKey = `${env.imapHost}:${env.smtpUser.toLowerCase()}:INBOX`;
+  const [activeMailboxes, websites, syncState] = await Promise.all([
     Mailbox.find({ isActive: true }).lean(),
     Website.find({ isActive: true })
       .select("defaultLeaderId defaultTeamId salesLeaderId salesTeamId purchaseLeaderId purchaseTeamId")
       .lean(),
+    SyncState.findOne({ accountKey }).lean(),
   ]);
   if (activeMailboxes.length === 0) {
     return { imported: 0, skipped: 0 };
@@ -70,11 +141,33 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
     const lock = await client.getMailboxLock("INBOX");
 
     try {
-      const unseenUids = await client.search({ seen: false }, { uid: true });
-      const recentUids = Array.isArray(unseenUids) ? unseenUids.slice(-20) : [];
+      const mailboxInfo = client.mailbox;
+      const currentUidValidity =
+        mailboxInfo && typeof mailboxInfo === "object" && "uidValidity" in mailboxInfo
+          ? Number(mailboxInfo.uidValidity)
+          : null;
 
-      for (const uid of recentUids) {
+      const sameValidity =
+        syncState &&
+        syncState.uidValidity !== null &&
+        currentUidValidity !== null &&
+        Number(syncState.uidValidity) === currentUidValidity;
+      const lastUid = sameValidity ? Number(syncState.lastSyncedUid ?? 0) : 0;
+
+      const rawUids =
+        lastUid > 0
+          ? await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })
+          : await client.search({ seen: false }, { uid: true });
+
+      const sortedUids = (Array.isArray(rawUids) ? rawUids : [])
+        .filter((uid) => uid > lastUid)
+        .sort((a, b) => a - b);
+      const batchUids = lastUid > 0 ? sortedUids.slice(0, BATCH_SIZE) : sortedUids.slice(-BATCH_SIZE);
+      let highestProcessedUid = lastUid;
+
+      for (const uid of batchUids) {
         const msg = await client.fetchOne(uid, { source: true, uid: true }, { uid: true });
+        highestProcessedUid = Math.max(highestProcessedUid, uid);
         if (!msg || !msg.source) continue;
 
         const parsed = await simpleParser(msg.source);
@@ -88,12 +181,10 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
           }
         }
 
-        const toList = Array.isArray(parsed.to)
-          ? parsed.to.flatMap((t) => t.value.map((v) => (v.address ?? "").toLowerCase()))
-          : (parsed.to?.value.map((v) => (v.address ?? "").toLowerCase()) ?? []);
+        const targetAddresses = extractTargetAddresses(parsed);
 
         const matchedMailbox =
-          activeMailboxes.find((mb) => toList.includes(String(mb.address).toLowerCase())) ??
+          activeMailboxes.find((mb) => targetAddresses.includes(String(mb.address).toLowerCase())) ??
           activeMailboxes.find(
             (mb) => String(mb.address).toLowerCase() === env.smtpUser.toLowerCase(),
           );
@@ -186,6 +277,20 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
 
         await client.messageFlagsAdd(uid, ["\\Seen"], { uid: true });
         imported += 1;
+      }
+
+      if (highestProcessedUid > lastUid || (currentUidValidity !== null && !sameValidity)) {
+        await SyncState.findOneAndUpdate(
+          { accountKey },
+          {
+            $set: {
+              lastSyncedUid: highestProcessedUid,
+              uidValidity: currentUidValidity,
+              lastSyncedAt: new Date(),
+            },
+          },
+          { upsert: true },
+        );
       }
     } finally {
       lock.release();

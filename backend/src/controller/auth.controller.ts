@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { Request, Response } from "express";
 import { type AuthedRequest, toPublicMe } from "../middleware/auth.ts";
 import { Session, User, type UserDoc } from "../models/user.model.ts";
-import { hashPassword } from "../utils/hash.ts";
+import { hashPassword, isBcryptHash, verifyPassword } from "../utils/hash.ts";
 
 export async function login(req: Request, res: Response) {
   const { email, password } = req.body ?? {};
@@ -14,9 +14,17 @@ export async function login(req: Request, res: Response) {
   const normalized = String(email).trim().toLowerCase();
   const user = (await User.findOne({ email: normalized }).lean()) as UserDoc | null;
 
-  if (!user || !user.isActive || user.passwordHash !== hashPassword(String(password))) {
+  if (!user || !user.isActive || !verifyPassword(String(password), user.passwordHash)) {
     res.status(401).json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid email or password" } });
     return;
+  }
+
+  // Seamlessly upgrade legacy SHA-256 hashes to 10-round bcrypt on login
+  if (!isBcryptHash(user.passwordHash)) {
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { passwordHash: hashPassword(String(password)) } },
+    );
   }
 
   if (!user.isVerified) {

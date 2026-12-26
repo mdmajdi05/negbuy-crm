@@ -19,7 +19,7 @@ export async function updatePageSeo(req: Request, res: Response) {
   const entry = await PageSeo.findOneAndUpdate(
     { _id: req.params.itemId, websiteId: req.params.id },
     { $set: req.body ?? {} },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!entry) {
@@ -56,7 +56,7 @@ export async function updateBlog(req: Request, res: Response) {
   const item = await Blog.findOneAndUpdate(
     { _id: req.params.itemId, websiteId: req.params.id },
     { $set: patch },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!item) {
@@ -101,7 +101,7 @@ export async function saveContacts(req: Request, res: Response) {
         addresses: req.body?.addresses ?? [],
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   ).lean();
 
   res.json({ data: toDto(updated as unknown as Record<string, unknown>) });

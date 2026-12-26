@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { CmsWebsiteShell } from "@/features/cms/CmsWebsiteShell";
+import { CmsWebsiteShell } from "@/components/cms/CmsWebsiteShell";
 
 export default async function WebsiteSectionLayout({
   children,

@@ -1,13 +1,15 @@
 import type { Response } from "express";
 import { env } from "../../config/env.ts";
 import type { AuthedRequest } from "../../middleware/auth.ts";
+import { AuditLog, recordAuditLog } from "../../models/auditLog.model.ts";
 import { Mailbox, Website } from "../../models/cms/cms.model.ts";
 import { Email } from "../../models/crm/email.model.ts";
 import { Team } from "../../models/crm/team.model.ts";
 import { User } from "../../models/user.model.ts";
+import { enqueueOutboundEmail } from "../../services/emailQueue.ts";
 import { syncInboxOnce } from "../../services/imapSync.ts";
-import { sendSmtpMail } from "../../services/mailer.ts";
-import { paginate, toDto } from "../../utils/paginate.ts";
+import { isSmtpConfigured } from "../../services/mailer.ts";
+import { buildPaginatedResponse, parsePagination, toDto } from "../../utils/paginate.ts";
 
 export async function listEmails(req: AuthedRequest, res: Response) {
   const q = String(req.query.q ?? "").trim();
@@ -49,6 +51,19 @@ export async function listEmails(req: AuthedRequest, res: Response) {
   if (req.query.teamId) filter.teamId = String(req.query.teamId);
   if (req.query.assigneeId) filter.assigneeId = String(req.query.assigneeId);
 
+  const fromDate = req.query.from ? new Date(String(req.query.from)) : null;
+  const toDate = req.query.to ? new Date(String(req.query.to)) : null;
+  if ((fromDate && !Number.isNaN(fromDate.getTime())) || (toDate && !Number.isNaN(toDate.getTime()))) {
+    const receivedAt: Record<string, Date> = {};
+    if (fromDate && !Number.isNaN(fromDate.getTime())) receivedAt.$gte = fromDate;
+    if (toDate && !Number.isNaN(toDate.getTime())) {
+      const end = new Date(toDate);
+      end.setHours(23, 59, 59, 999);
+      receivedAt.$lte = end;
+    }
+    filter.receivedAt = receivedAt;
+  }
+
   if (q) {
     andClauses.push({
       $or: [
@@ -63,11 +78,20 @@ export async function listEmails(req: AuthedRequest, res: Response) {
     filter.$and = andClauses;
   }
 
-  const [emails, websites, teams, users] = await Promise.all([
-    Email.find(filter).sort({ receivedAt: -1 }).lean(),
-    Website.find().select("domain").lean(),
-    Team.find().select("name").lean(),
-    User.find().select("name").lean(),
+  const { page, limit, skip } = parsePagination(req.query.page, req.query.limit);
+  const [emails, total] = await Promise.all([
+    Email.find(filter).sort({ receivedAt: -1 }).skip(skip).limit(limit).lean(),
+    Email.countDocuments(filter),
+  ]);
+
+  const websiteIds = Array.from(new Set(emails.map((e) => e.websiteId).filter(Boolean)));
+  const teamIds = Array.from(new Set(emails.map((e) => e.teamId).filter(Boolean)));
+  const assigneeIds = Array.from(new Set(emails.map((e) => e.assigneeId).filter(Boolean)));
+
+  const [websites, teams, users] = await Promise.all([
+    websiteIds.length > 0 ? Website.find({ _id: { $in: websiteIds } }).select("domain").lean() : [],
+    teamIds.length > 0 ? Team.find({ _id: { $in: teamIds } }).select("name").lean() : [],
+    assigneeIds.length > 0 ? User.find({ _id: { $in: assigneeIds } }).select("name").lean() : [],
   ]);
 
   const websiteMap = new Map(websites.map((w) => [String(w._id), String(w.domain)]));
@@ -82,7 +106,7 @@ export async function listEmails(req: AuthedRequest, res: Response) {
     assigneeName: e.assigneeId ? (userMap.get(String(e.assigneeId)) ?? null) : null,
   }));
 
-  res.json(paginate(items, req.query.page, req.query.limit));
+  res.json(buildPaginatedResponse(items, total, page, limit));
 }
 
 export async function getEmailDetail(req: AuthedRequest, res: Response) {
@@ -156,6 +180,11 @@ export async function bulkLabelEmails(req: AuthedRequest, res: Response) {
   const { ids, label } = req.body ?? {};
   if (Array.isArray(ids) && ids.length > 0 && label) {
     await Email.updateMany({ _id: { $in: ids } }, { $set: { label } });
+    await recordAuditLog(req, {
+      action: "EMAIL_BULK_LABEL",
+      targetType: "Email",
+      details: { count: ids.length, label, ids },
+    });
   }
   res.json({ data: { ok: true } });
 }
@@ -186,6 +215,17 @@ export async function bulkAssignEmails(req: AuthedRequest, res: Response) {
         },
       },
     );
+    await recordAuditLog(req, {
+      action: "EMAIL_BULK_ASSIGN",
+      targetType: "Email",
+      details: {
+        count: ids.length,
+        teamId: teamId ?? null,
+        teamName: team?.name ?? null,
+        assigneeId: assigneeId ?? null,
+        assigneeName: assignee?.name ?? null,
+      },
+    });
   }
   res.json({ data: { ok: true } });
 }
@@ -194,7 +234,7 @@ export async function updateLeadStatus(req: AuthedRequest, res: Response) {
   const email = await Email.findByIdAndUpdate(
     req.params.id,
     { $set: { leadStatus: req.body?.leadStatus } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!email) {
@@ -211,6 +251,16 @@ export async function replyToEmail(req: AuthedRequest, res: Response) {
     return;
   }
 
+  if (email.replyStatus === "SENT" && req.body?.force !== true) {
+    res.status(409).json({
+      error: {
+        code: "ALREADY_REPLIED",
+        message: "A reply has already been sent to this email. Confirm to send a follow-up.",
+      },
+    });
+    return;
+  }
+
   const subject = String(req.body?.subject ?? `Re: ${email.subject}`).trim();
   const body = String(req.body?.body ?? "").trim();
   if (!body) {
@@ -218,50 +268,48 @@ export async function replyToEmail(req: AuthedRequest, res: Response) {
     return;
   }
 
-  let sendResult: { messageId: string };
-  try {
-    sendResult = await sendSmtpMail({
-      to: email.fromEmail,
-      subject,
-      text: body,
-      replyTo: env.smtpUser || undefined,
+  if (!isSmtpConfigured()) {
+    res.status(502).json({
+      error: {
+        code: "SMTP_ERROR",
+        message: "SMTP is not configured in backend/.env (check SMTP_USER and APP_PASSWORD)",
+      },
     });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to send email via SMTP";
-    email.replyStatus = "REJECTED";
-    email.replyError = message;
-    email.lastRepliedAt = new Date();
-    email.replies.push({
-      senderName: req.user?.name ?? "Agent",
-      senderEmail: env.smtpUser || req.user?.email || "agent@erp.local",
-      subject,
-      bodyText: body,
-      status: "REJECTED",
-      error: message,
-      sentAt: new Date(),
-    });
-    await email.save();
-    res.status(502).json({ error: { code: "SMTP_ERROR", message } });
     return;
   }
 
-  email.replyStatus = "SENT";
-  email.replyError = null;
-  email.lastRepliedAt = new Date();
-  email.replies.push({
+  const queued = await enqueueOutboundEmail({
+    to: email.fromEmail,
+    subject,
+    body,
+    replyTo: env.smtpUser || undefined,
+    emailId: String(email._id),
     senderName: req.user?.name ?? "Agent",
     senderEmail: env.smtpUser || req.user?.email || "agent@erp.local",
-    subject,
-    bodyText: body,
-    status: "SENT",
-    messageId: sendResult.messageId,
-    sentAt: new Date(),
   });
-  await email.save();
-  res.json({ data: { ok: true } });
+
+  await recordAuditLog(req, {
+    action: "EMAIL_REPLY_QUEUED",
+    targetType: "Email",
+    targetId: String(email._id),
+    details: { to: email.fromEmail, subject, jobId: queued.jobId, mode: queued.mode },
+  });
+  res.json({ data: { ok: true, queued: true, jobId: queued.jobId } });
 }
 
 const ALLOWED_LEAD_STATUSES = new Set(["NEW", "CONTACTED", "QUOTED", "WON", "LOST"]);
+const ALLOWED_ATTACHMENT_MIME_PREFIXES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "text/plain",
+  "text/csv",
+  "application/msword",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.",
+];
+const BLOCKED_ATTACHMENT_EXTENSIONS = /\.(exe|bat|cmd|sh|js|mjs|cjs|vbs|ps1|msi|dll|scr)$/i;
 
 export async function sendTemplateEmail(req: AuthedRequest, res: Response) {
   const { to, cc, bcc, subject, body, emailId, websiteId, leadStatus, attachments } =
@@ -303,73 +351,76 @@ export async function sendTemplateEmail(req: AuthedRequest, res: Response) {
         .slice(0, 5)
     : undefined;
 
-  try {
-    const result = await sendSmtpMail({
-      to: String(to).trim(),
-      cc: cc ? String(cc).trim() : undefined,
-      bcc: bcc ? String(bcc).trim() : undefined,
-      subject: String(subject).trim(),
-      text: String(body),
-      replyTo: replyToAddress,
-      attachments: parsedAttachments,
-    });
-
-    if (emailId) {
-      const setFields: Record<string, unknown> = {
-        replyStatus: "SENT",
-        replyError: null,
-        lastRepliedAt: new Date(),
-      };
-      if (leadStatus && ALLOWED_LEAD_STATUSES.has(String(leadStatus))) {
-        setFields.leadStatus = String(leadStatus);
+  if (parsedAttachments && parsedAttachments.length > 0) {
+    let totalBytes = 0;
+    for (const att of parsedAttachments) {
+      if (BLOCKED_ATTACHMENT_EXTENSIONS.test(att.filename)) {
+        res.status(400).json({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: `Blocked attachment file type: ${att.filename}`,
+          },
+        });
+        return;
       }
-      await Email.updateOne(
-        { _id: emailId },
-        {
-          $set: setFields,
-          $push: {
-            replies: {
-              senderName: req.user?.name ?? "Agent",
-              senderEmail: env.smtpUser || req.user?.email || "agent@erp.local",
-              subject: String(subject).trim(),
-              bodyText: String(body),
-              status: "SENT",
-              messageId: result.messageId,
-              sentAt: new Date(),
-            },
+      if (
+        att.contentType &&
+        !ALLOWED_ATTACHMENT_MIME_PREFIXES.some((prefix) => att.contentType?.startsWith(prefix))
+      ) {
+        res.status(400).json({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: `Unsupported attachment MIME type: ${att.contentType}`,
           },
-        },
-      );
+        });
+        return;
+      }
+      totalBytes += Buffer.byteLength(att.content, "base64");
     }
-
-    res.json({ data: { sent: true, messageId: result.messageId } });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to send email via SMTP";
-    if (emailId) {
-      await Email.updateOne(
-        { _id: emailId },
-        {
-          $set: {
-            replyStatus: "REJECTED",
-            replyError: message,
-            lastRepliedAt: new Date(),
-          },
-          $push: {
-            replies: {
-              senderName: req.user?.name ?? "Agent",
-              senderEmail: env.smtpUser || req.user?.email || "agent@erp.local",
-              subject: String(subject).trim(),
-              bodyText: String(body),
-              status: "REJECTED",
-              error: message,
-              sentAt: new Date(),
-            },
-          },
+    if (totalBytes > 5 * 1024 * 1024) {
+      res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Total attachment size must be 5 MB or less",
         },
-      );
+      });
+      return;
     }
-    res.status(502).json({ error: { code: "SMTP_ERROR", message } });
   }
+
+  if (!isSmtpConfigured()) {
+    res.status(502).json({
+      error: {
+        code: "SMTP_ERROR",
+        message: "SMTP is not configured in backend/.env (check SMTP_USER and APP_PASSWORD)",
+      },
+    });
+    return;
+  }
+
+  const queued = await enqueueOutboundEmail({
+    to: String(to).trim(),
+    cc: cc ? String(cc).trim() : undefined,
+    bcc: bcc ? String(bcc).trim() : undefined,
+    subject: String(subject).trim(),
+    body: String(body),
+    replyTo: replyToAddress,
+    attachments: parsedAttachments,
+    emailId: emailId ? String(emailId) : undefined,
+    leadStatus:
+      leadStatus && ALLOWED_LEAD_STATUSES.has(String(leadStatus)) ? String(leadStatus) : undefined,
+    senderName: req.user?.name ?? "Agent",
+    senderEmail: env.smtpUser || req.user?.email || "agent@erp.local",
+  });
+
+  await recordAuditLog(req, {
+    action: "TEMPLATE_EMAIL_QUEUED",
+    targetType: "Email",
+    targetId: emailId ? String(emailId) : null,
+    details: { to: String(to).trim(), subject: String(subject).trim(), jobId: queued.jobId, mode: queued.mode },
+  });
+
+  res.json({ data: { sent: true, queued: true, jobId: queued.jobId } });
 }
 
 export async function triggerInboxSync(_req: AuthedRequest, res: Response) {

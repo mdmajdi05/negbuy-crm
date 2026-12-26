@@ -151,7 +151,7 @@ export const crmApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: (_r, _e, { id }) => ["Email", { type: "Email", id }, "Dashboard"],
     }),
-    replyToEmail: b.mutation<void, { id: string; subject: string; body: string }>({
+    replyToEmail: b.mutation<void, { id: string; subject: string; body: string; force?: boolean }>({
       query: ({ id, ...data }) => ({
         url: `/crm/emails/${id}/reply`,
         method: "POST",

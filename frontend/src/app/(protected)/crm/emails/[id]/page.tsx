@@ -53,6 +53,7 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
 
   const [replySubject, setReplySubject] = useState("");
   const [replyBody, setReplyBody] = useState("");
+  const [confirmDuplicateReply, setConfirmDuplicateReply] = useState(false);
 
   const sandboxedDoc = useMemo(
     () => (email?.sanitizedHtml ? buildSandboxedSrcDoc(email.sanitizedHtml) : null),
@@ -76,14 +77,23 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyBody.trim()) return;
+    if (email?.replyStatus === "SENT" && !confirmDuplicateReply) {
+      toast.warning(
+        "Already replied",
+        "Check the confirmation box below to send another follow-up reply.",
+      );
+      return;
+    }
     try {
       await replyToEmail({
         id,
         subject: replySubject.trim() || `Re: ${email?.subject ?? ""}`,
         body: replyBody.trim(),
+        force: confirmDuplicateReply || undefined,
       }).unwrap();
       setReplyBody("");
       setReplySubject("");
+      setConfirmDuplicateReply(false);
       toast.success("Reply sent");
     } catch {
       toast.error("Failed to send reply");
@@ -225,6 +235,23 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
               )}
 
               <form onSubmit={handleSendReply} className="space-y-3 border-t border-slate-200 pt-4">
+                {email.replyStatus === "SENT" && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                    <p>
+                      <strong>Duplicate Reply Guard:</strong> A reply was already sent
+                      {email.lastRepliedAt ? ` on ${formatDateTime(email.lastRepliedAt)}` : ""}.
+                    </p>
+                    <label className="flex items-center gap-2 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmDuplicateReply}
+                        onChange={(e) => setConfirmDuplicateReply(e.target.checked)}
+                        className="h-3.5 w-3.5"
+                      />
+                      <span>Confirm sending a follow-up reply anyway</span>
+                    </label>
+                  </div>
+                )}
                 <Input
                   label="Reply subject"
                   placeholder={`Re: ${email.subject}`}
@@ -239,7 +266,14 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
                   required
                 />
                 <div className="flex justify-end">
-                  <Button type="submit" loading={isReplying} disabled={!replyBody.trim()}>
+                  <Button
+                    type="submit"
+                    loading={isReplying}
+                    disabled={
+                      !replyBody.trim() ||
+                      (email.replyStatus === "SENT" && !confirmDuplicateReply)
+                    }
+                  >
                     <Send className="h-4 w-4" />
                     Send reply
                   </Button>

@@ -10,14 +10,24 @@ export function toDtoList<T extends Record<string, unknown>>(docs: T[]) {
   return docs.map((d) => toDto(d));
 }
 
-export function paginate<T>(items: T[], pageRaw: unknown, limitRaw: unknown) {
+export function parsePagination(pageRaw: unknown, limitRaw: unknown) {
   const page = Math.max(1, Number(pageRaw ?? 1) || 1);
   const limit = Math.min(100, Math.max(1, Number(limitRaw ?? 20) || 20));
-  const total = items.length;
+  const skip = (page - 1) * limit;
+  return { page, limit, skip };
+}
+
+export function buildPaginatedResponse<T>(data: T[], total: number, page: number, limit: number) {
   const totalPages = Math.max(1, Math.ceil(total / limit));
-  const slice = items.slice((page - 1) * limit, page * limit);
   return {
-    data: slice,
+    data,
     meta: { page, limit, total, totalPages },
   };
+}
+
+export function paginate<T>(items: T[], pageRaw: unknown, limitRaw: unknown) {
+  const { page, limit, skip } = parsePagination(pageRaw, limitRaw);
+  const total = items.length;
+  const slice = items.slice(skip, skip + limit);
+  return buildPaginatedResponse(slice, total, page, limit);
 }

@@ -52,7 +52,7 @@ export async function updateTaskStatus(req: AuthedRequest, res: Response) {
   const task = await Task.findByIdAndUpdate(
     req.params.id,
     { $set: { status: req.body?.status } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!task) {
