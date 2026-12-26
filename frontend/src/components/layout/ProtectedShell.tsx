@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Skeleton } from "@/components/ui/Card";
 import { ErrorState } from "@/components/ui/States";
 import { useGetMeQuery } from "@/features/auth/authApi";
+import { useAppSelector } from "@/store/hooks";
 import type { ApiError } from "@/types/api";
 import { AccessDenied } from "./AccessDenied";
 import { Sidebar } from "./Sidebar";
@@ -11,6 +12,7 @@ import { Topbar } from "./Topbar";
 
 export function ProtectedShell({ children }: { children: ReactNode }) {
   const { data: me, isLoading, isError, error, refetch } = useGetMeQuery();
+  const sidebarCollapsed = useAppSelector((s) => s.ui.sidebarCollapsed);
 
   if (isLoading) {
     return (
@@ -52,7 +54,11 @@ export function ProtectedShell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50">
       <Sidebar me={me} />
-      <div className="flex min-h-screen flex-col lg:pl-64">
+      <div
+        className={`flex min-h-screen flex-col transition-[padding] duration-200 ${
+          sidebarCollapsed ? "lg:pl-[72px]" : "lg:pl-64"
+        }`}
+      >
         <Topbar me={me} />
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">{children}</main>
       </div>

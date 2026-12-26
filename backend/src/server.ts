@@ -9,7 +9,7 @@ import { startImapPolling } from "./services/imapSync.ts";
 
 const app = express();
 
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "10mb" }));
 app.use(cookieParser());
 
 // Initial Super Admin creation from .env (uncomment once to seed into MongoDB, then comment back out)

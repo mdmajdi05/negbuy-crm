@@ -1,7 +1,7 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { env } from "../config/env.ts";
-import { Mailbox } from "../models/cms/cms.model.ts";
+import { Mailbox, Website } from "../models/cms/cms.model.ts";
 import { Email } from "../models/crm/email.model.ts";
 
 let isSyncing = false;
@@ -14,7 +14,7 @@ export function isImapConfigured(): boolean {
       env.smtpUser !== "your-email@gmail.com" &&
       env.appPassword !== "abcdefghijklmnop" &&
       env.appPassword !== "your-smtp-app-password-here",
-  );
+  );  
 }
 
 function stripDangerousHtml(rawHtml: string): string {
@@ -29,10 +29,26 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
     return { imported: 0, skipped: 0 };
   }
 
-  const activeMailboxes = await Mailbox.find({ isActive: true }).lean();
+  const [activeMailboxes, websites] = await Promise.all([
+    Mailbox.find({ isActive: true }).lean(),
+    Website.find({ isActive: true })
+      .select("defaultLeaderId defaultTeamId salesLeaderId salesTeamId purchaseLeaderId purchaseTeamId")
+      .lean(),
+  ]);
   if (activeMailboxes.length === 0) {
     return { imported: 0, skipped: 0 };
   }
+  const websiteRoutingMap = new Map(
+    websites.map((w) => [
+      String(w._id),
+      {
+        salesLeaderId: w.salesLeaderId ?? w.defaultLeaderId ?? null,
+        salesTeamId: w.salesTeamId ?? w.defaultTeamId ?? null,
+        purchaseLeaderId: w.purchaseLeaderId ?? w.defaultLeaderId ?? null,
+        purchaseTeamId: w.purchaseTeamId ?? w.defaultTeamId ?? null,
+      },
+    ]),
+  );
 
   isSyncing = true;
   let imported = 0;
@@ -91,7 +107,61 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
         const fromEmail = (fromEntry?.address ?? "unknown@sender.invalid").toLowerCase();
         const fromName = fromEntry?.name || null;
         const bodyText = parsed.text ?? "";
+        const subjectText = parsed.subject || "(No subject)";
         const htmlRaw = typeof parsed.html === "string" ? parsed.html : "";
+
+        const isBounce =
+          fromEmail.includes("mailer-daemon") ||
+          fromEmail.includes("postmaster") ||
+          /delivery status notification|undelivered mail|mail delivery failed/i.test(subjectText);
+
+        if (isBounce) {
+          const origMsgMatch = bodyText.match(/X-Original-Message-ID:\s*<?([^\s>]+)>?/i);
+          const originalMessageId =
+            (parsed.inReplyTo ? String(parsed.inReplyTo).trim() : null) ??
+            (origMsgMatch?.[1] ? `<${origMsgMatch[1].replace(/[<>]/g, "")}>` : null);
+          const mentionedEmails = Array.from(
+            new Set(
+              (bodyText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [])
+                .map((e) => e.toLowerCase())
+                .filter(
+                  (e) =>
+                    e !== env.smtpUser.toLowerCase() &&
+                    !e.includes("mailer-daemon") &&
+                    !e.includes("postmaster"),
+                ),
+            ),
+          );
+
+          const bounceQuery = originalMessageId
+            ? { "replies.messageId": originalMessageId }
+            : mentionedEmails.length > 0
+              ? { fromEmail: { $in: mentionedEmails }, replyStatus: "SENT" }
+              : null;
+
+          if (bounceQuery) {
+            await Email.updateMany(bounceQuery, {
+              $set: {
+                replyStatus: "REJECTED",
+                replyError: subjectText,
+              },
+            });
+          }
+
+          await client.messageFlagsAdd(uid, ["\\Seen"], { uid: true });
+          skipped += 1;
+          continue;
+        }
+
+        const routing = websiteRoutingMap.get(String(matchedMailbox.websiteId));
+        const routedLeaderId =
+          matchedMailbox.department === "PURCHASE"
+            ? (routing?.purchaseLeaderId ?? null)
+            : (routing?.salesLeaderId ?? null);
+        const routedTeamId =
+          matchedMailbox.department === "PURCHASE"
+            ? (routing?.purchaseTeamId ?? null)
+            : (routing?.salesTeamId ?? null);
 
         await Email.create({
           messageId,
@@ -99,7 +169,7 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
           fromName,
           fromEmail,
           toEmail: String(matchedMailbox.address).toLowerCase(),
-          subject: parsed.subject || "(No subject)",
+          subject: subjectText,
           snippet: bodyText.slice(0, 120),
           sanitizedHtml: htmlRaw ? stripDangerousHtml(htmlRaw) : "",
           bodyText,
@@ -107,6 +177,9 @@ export async function syncInboxOnce(): Promise<{ imported: number; skipped: numb
           department: matchedMailbox.department,
           label: "UNREVIEWED",
           leadStatus: "NEW",
+          replyStatus: "PENDING",
+          assigneeId: routedLeaderId,
+          teamId: routedTeamId,
           receivedAt: parsed.date ?? new Date(),
           source: "EMAIL",
         });

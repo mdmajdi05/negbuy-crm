@@ -7,6 +7,12 @@ const websiteSchema = new Schema(
     metaDescription: { type: String, default: null },
     logoUrl: { type: String, default: null },
     isActive: { type: Boolean, default: true },
+    defaultLeaderId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    defaultTeamId: { type: Schema.Types.ObjectId, ref: "Team", default: null },
+    salesLeaderId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    salesTeamId: { type: Schema.Types.ObjectId, ref: "Team", default: null },
+    purchaseLeaderId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    purchaseTeamId: { type: Schema.Types.ObjectId, ref: "Team", default: null },
   },
   { timestamps: true },
 );

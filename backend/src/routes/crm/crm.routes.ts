@@ -1,5 +1,9 @@
 import { Router } from "express";
-import { getCrmDashboard, listCrmWebsites } from "../../controller/crm/dashboard.controller.ts";
+import {
+  assignWebsiteLeader,
+  getCrmDashboard,
+  listCrmWebsites,
+} from "../../controller/crm/dashboard.controller.ts";
 import {
   bulkAssignEmails,
   bulkLabelEmails,
@@ -26,6 +30,7 @@ export const crmRouter = Router();
 crmRouter.use(requireAuth, requireModule("CRM"));
 
 crmRouter.get("/websites", listCrmWebsites);
+crmRouter.patch("/websites/:id/assign-leader", assignWebsiteLeader);
 crmRouter.get("/dashboard", getCrmDashboard);
 
 crmRouter.get("/teams", listTeams);

@@ -13,18 +13,19 @@ import {
   LayoutGrid,
   Mail,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Share2,
   Shield,
   UserCheck,
-  UserCircle,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useGetWebsitesQuery } from "@/features/cms/cmsApi";
 import {
   canManageUsers,
@@ -35,7 +36,7 @@ import {
 } from "@/lib/modules";
 import { hasModuleAccess } from "@/lib/permissions";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { setSidebarOpen } from "@/store/uiSlice";
+import { setSidebarCollapsed, setSidebarOpen } from "@/store/uiSlice";
 import type { Me } from "@/types/api";
 
 function NavIcon({ icon }: { icon: ModuleNavItem["icon"] }) {
@@ -74,7 +75,7 @@ function NavIcon({ icon }: { icon: ModuleNavItem["icon"] }) {
   }
 }
 
-function SidebarContent({ me }: { me?: Me }) {
+function SidebarContent({ me, collapsed = false }: { me?: Me; collapsed?: boolean }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const dispatch = useAppDispatch();
@@ -84,13 +85,6 @@ function SidebarContent({ me }: { me?: Me }) {
 
   const websiteIdMatch = pathname.match(/^\/cms\/websites\/([^/]+)/);
   const activeWebsiteId = websiteIdMatch?.[1] ?? websitesData?.items[0]?.id;
-
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
-    "CRM:Dashboard": true,
-    "CRM:Email & Leads": true,
-    "CRM:Team Assign": true,
-    "CMS:Website": true,
-  });
 
   const currentModule = detectModuleFromPath(pathname);
   const appName = process.env.NEXT_PUBLIC_APP_NAME ?? "ERP";
@@ -128,23 +122,74 @@ function SidebarContent({ me }: { me?: Me }) {
     return pathname === targetPath || pathname.startsWith(`${targetPath}/`);
   };
 
-  const toggleGroup = (key: string) => {
-    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  // Accordion state: only one dropdown group open at a time
+  const findActiveGroupKey = (): string | null => {
+    for (const mod of visibleModules) {
+      const items = getAccessibleNavForModule(me, mod.id);
+      for (const item of items) {
+        if (item.children?.some((c) => isItemActive(c.href))) {
+          return `${mod.id}:${item.label}`;
+        }
+      }
+    }
+    return null;
   };
 
+  const [openGroupKey, setOpenGroupKey] = useState<string | null>(() => findActiveGroupKey());
+
+  useEffect(() => {
+    const activeKey = findActiveGroupKey();
+    if (activeKey) {
+      setOpenGroupKey(activeKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+
+  const toggleGroup = (key: string) => {
+    if (collapsed) {
+      dispatch(setSidebarCollapsed(false));
+      setOpenGroupKey(key);
+      return;
+    }
+    setOpenGroupKey((prev) => (prev === key ? null : key));
+  };
+
+  const initials = (me?.name ?? "U")
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+
   return (
-    <div className="flex h-full flex-col border-r border-slate-800/80 bg-slate-950 text-slate-200">
-      <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800/80 px-5">
+    <div className="flex h-full flex-col border-r border-slate-800/80 bg-slate-950 text-slate-200 select-none">
+      <div
+        className={`flex h-16 shrink-0 items-center border-b border-slate-800/80 ${
+          collapsed ? "justify-center px-2" : "justify-between px-4"
+        }`}
+      >
         <Link
           href="/"
+          title={`${appName} Workspace`}
           onClick={() => dispatch(setSidebarOpen(false))}
           className="flex items-center gap-2.5 font-semibold tracking-tight text-white"
         >
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-xs font-bold text-white shadow-xs">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-bold text-white shadow-xs">
             {appName.slice(0, 2).toUpperCase()}
           </span>
-          <span className="text-sm font-semibold">{appName} Workspace</span>
+          {!collapsed && <span className="truncate text-sm font-semibold">{appName} Workspace</span>}
         </Link>
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={() => dispatch(setSidebarCollapsed(true))}
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar"
+            className="hidden rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white lg:inline-flex cursor-pointer"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => dispatch(setSidebarOpen(false))}
@@ -155,22 +200,39 @@ function SidebarContent({ me }: { me?: Me }) {
         </button>
       </div>
 
+      {collapsed && (
+        <div className="hidden border-b border-slate-800/80 py-2 lg:flex lg:justify-center">
+          <button
+            type="button"
+            onClick={() => dispatch(setSidebarCollapsed(false))}
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <nav
         aria-label="Primary navigation"
-        className="sidebar-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4"
+        className="sidebar-scroll flex-1 space-y-4 overflow-y-auto px-2.5 py-4"
       >
         <div>
           <Link
             href="/"
+            title="Module Catalog"
             onClick={() => dispatch(setSidebarOpen(false))}
-            className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+            className={`flex items-center rounded-lg py-2 text-sm font-medium transition-colors ${
+              collapsed ? "justify-center px-2" : "gap-2.5 px-3"
+            } ${
               pathname === "/"
                 ? "bg-blue-600/15 text-blue-400 ring-1 ring-inset ring-blue-500/30"
                 : "text-slate-300 hover:bg-slate-900 hover:text-white"
             }`}
           >
-            <LayoutGrid className="h-4 w-4" />
-            <span>Module Catalog</span>
+            <LayoutGrid className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Module Catalog</span>}
           </Link>
         </div>
 
@@ -180,37 +242,45 @@ function SidebarContent({ me }: { me?: Me }) {
 
           return (
             <div key={mod.id}>
-              <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                {mod.shortName}
-              </p>
+              {collapsed ? (
+                <div className="mx-2 my-2 border-t border-slate-800/80" />
+              ) : (
+                <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {mod.shortName}
+                </p>
+              )}
               <ul className="space-y-1">
                 {items.map((item) => {
                   if (item.children && item.children.length > 0) {
                     const groupKey = `${mod.id}:${item.label}`;
                     const hasActiveChild = item.children.some((c) => isItemActive(c.href));
-                    const isOpen = openGroups[groupKey] ?? hasActiveChild;
+                    const isOpen = !collapsed && openGroupKey === groupKey;
 
                     return (
                       <li key={groupKey}>
                         <button
                           type="button"
+                          title={item.label}
                           aria-expanded={isOpen}
                           onClick={() => toggleGroup(groupKey)}
-                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                          className={`flex w-full items-center rounded-lg py-2 text-sm font-medium transition-colors cursor-pointer ${
+                            collapsed ? "justify-center px-2" : "justify-between px-3"
+                          } ${
                             hasActiveChild
-                              ? "text-white bg-slate-900"
+                              ? "bg-slate-900 text-white"
                               : "text-slate-300 hover:bg-slate-900 hover:text-white"
                           }`}
                         >
                           <span className="flex items-center gap-2.5">
                             <NavIcon icon={item.icon} />
-                            <span>{item.label}</span>
+                            {!collapsed && <span>{item.label}</span>}
                           </span>
-                          {isOpen ? (
-                            <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
-                          )}
+                          {!collapsed &&
+                            (isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                            ))}
                         </button>
 
                         {isOpen && (
@@ -247,15 +317,18 @@ function SidebarContent({ me }: { me?: Me }) {
                     <li key={item.href}>
                       <Link
                         href={resolved}
+                        title={item.label}
                         onClick={() => dispatch(setSidebarOpen(false))}
-                        className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                        className={`flex items-center rounded-lg py-2 text-sm font-medium transition-colors ${
+                          collapsed ? "justify-center px-2" : "gap-2.5 px-3"
+                        } ${
                           active
                             ? "bg-blue-600/15 text-blue-400"
                             : "text-slate-300 hover:bg-slate-900 hover:text-white"
                         }`}
                       >
                         <NavIcon icon={item.icon} />
-                        <span>{item.label}</span>
+                        {!collapsed && <span>{item.label}</span>}
                       </Link>
                     </li>
                   );
@@ -267,22 +340,29 @@ function SidebarContent({ me }: { me?: Me }) {
 
         {canManageUsers(me) && (
           <div>
-            <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Administration
-            </p>
+            {collapsed ? (
+              <div className="mx-2 my-2 border-t border-slate-800/80" />
+            ) : (
+              <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Administration
+              </p>
+            )}
             <ul className="space-y-1">
               <li>
                 <Link
                   href="/admin/users"
+                  title="User Management"
                   onClick={() => dispatch(setSidebarOpen(false))}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                  className={`flex items-center rounded-lg py-2 text-sm font-medium transition-colors ${
+                    collapsed ? "justify-center px-2" : "gap-2.5 px-3"
+                  } ${
                     pathname.startsWith("/admin/users")
                       ? "bg-blue-600/15 text-blue-400 ring-1 ring-inset ring-blue-500/30"
                       : "text-slate-300 hover:bg-slate-900 hover:text-white"
                   }`}
                 >
                   <Shield className="h-4 w-4 shrink-0" />
-                  <span>User Management</span>
+                  {!collapsed && <span>User Management</span>}
                 </Link>
               </li>
             </ul>
@@ -290,21 +370,28 @@ function SidebarContent({ me }: { me?: Me }) {
         )}
       </nav>
 
-      <div className="shrink-0 border-t border-slate-800/80 p-3">
+      <div className="shrink-0 border-t border-slate-800/80 p-2.5">
         <Link
           href="/profile"
+          title={me?.name ?? "Profile"}
           onClick={() => dispatch(setSidebarOpen(false))}
-          className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+          className={`flex items-center rounded-lg py-2 text-sm font-medium transition-colors ${
+            collapsed ? "justify-center px-2" : "gap-2.5 px-2.5"
+          } ${
             pathname.startsWith("/profile")
               ? "bg-blue-600/15 text-blue-400"
               : "text-slate-300 hover:bg-slate-900 hover:text-white"
           }`}
         >
-          <UserCircle className="h-4 w-4 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{me?.name ?? "Profile"}</p>
-            {me?.email && <p className="truncate text-[11px] text-slate-500">{me.email}</p>}
-          </div>
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-800 text-xs font-semibold text-slate-200 ring-1 ring-slate-700">
+            {initials}
+          </span>
+          {!collapsed && (
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-white">{me?.name ?? "Profile"}</p>
+              {me?.email && <p className="truncate text-[11px] text-slate-400">{me.email}</p>}
+            </div>
+          )}
         </Link>
       </div>
     </div>
@@ -313,18 +400,19 @@ function SidebarContent({ me }: { me?: Me }) {
 
 export function Sidebar({ me }: { me?: Me }) {
   const sidebarOpen = useAppSelector((s) => s.ui.sidebarOpen);
+  const sidebarCollapsed = useAppSelector((s) => s.ui.sidebarCollapsed);
   const dispatch = useAppDispatch();
-
-  const inner = (
-    <Suspense fallback={<div className="h-full bg-slate-950" />}>
-      <SidebarContent me={me} />
-    </Suspense>
-  );
 
   return (
     <>
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-20 lg:block lg:w-64">
-        {inner}
+      <aside
+        className={`hidden transition-all duration-200 lg:fixed lg:inset-y-0 lg:left-0 lg:z-20 lg:block ${
+          sidebarCollapsed ? "lg:w-[72px]" : "lg:w-64"
+        }`}
+      >
+        <Suspense fallback={<div className="h-full bg-slate-950" />}>
+          <SidebarContent me={me} collapsed={sidebarCollapsed} />
+        </Suspense>
       </aside>
 
       {sidebarOpen && (
@@ -334,7 +422,11 @@ export function Sidebar({ me }: { me?: Me }) {
             className="fixed inset-0 bg-slate-950/60"
             onClick={() => dispatch(setSidebarOpen(false))}
           />
-          <aside className="relative z-50 w-72 max-w-[85vw]">{inner}</aside>
+          <aside className="relative z-50 w-72 max-w-[85vw]">
+            <Suspense fallback={<div className="h-full bg-slate-950" />}>
+              <SidebarContent me={me} collapsed={false} />
+            </Suspense>
+          </aside>
         </div>
       )}
     </>

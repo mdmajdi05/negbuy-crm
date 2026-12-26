@@ -43,7 +43,7 @@ export function ModuleSwitcher({ me }: { me?: Me }) {
           />
           <div
             role="menu"
-            className="absolute left-0 z-40 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+            className="absolute left-0 z-40 mt-2 w-80 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
           >
             <Link
               href="/"
@@ -64,16 +64,18 @@ export function ModuleSwitcher({ me }: { me?: Me }) {
                   <div
                     key={mod.id}
                     aria-disabled="true"
-                    className="flex items-center justify-between rounded-lg px-3 py-2 text-sm text-slate-400"
+                    className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm text-slate-400"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-slate-600">{mod.shortName}</p>
-                      <p className="text-xs text-slate-400">{mod.name}</p>
+                      <p className="truncate text-xs text-slate-400">{mod.name}</p>
                     </div>
                     {isComingSoon ? (
-                      <Badge variant="info">Coming soon</Badge>
+                      <Badge variant="info" className="shrink-0 whitespace-nowrap">
+                        Coming soon
+                      </Badge>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-slate-500">
                         <Lock className="h-3.5 w-3.5" />
                         No access
                       </span>

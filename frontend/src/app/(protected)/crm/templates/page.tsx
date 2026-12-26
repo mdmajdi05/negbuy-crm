@@ -1,8 +1,8 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Copy, Send } from "lucide-react";
-import { useState } from "react";
+import { Copy, Paperclip, Send, X } from "lucide-react";
+import { type ChangeEvent, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { AccessDenied } from "@/components/layout/AccessDenied";
@@ -11,9 +11,15 @@ import { Button } from "@/components/ui/Button";
 import { Card, Skeleton } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
+import { Select } from "@/components/ui/Select";
 import { ErrorState } from "@/components/ui/States";
 import { Textarea } from "@/components/ui/Textarea";
-import { useGetTemplatesQuery, useSendTemplateEmailMutation } from "@/features/crm/crmApi";
+import {
+  type SendEmailAttachmentPayload,
+  useGetCrmWebsitesQuery,
+  useGetTemplatesQuery,
+  useSendTemplateEmailMutation,
+} from "@/features/crm/crmApi";
 import { interpolateTemplate } from "@/lib/format";
 import { applyBackendFormErrors } from "@/lib/formErrors";
 import { useToast } from "@/lib/useToast";
@@ -51,16 +57,32 @@ const DEFAULT_TEMPLATES: EmailTemplate[] = [
 
 const sendSchema = z.object({
   to: z.email("Valid recipient email required"),
+  cc: z.string().optional(),
+  bcc: z.string().optional(),
   subject: z.string().min(1, "Subject is required"),
   body: z.string().min(1, "Body is required"),
-  emailId: z.string().optional(),
 });
 
 type SendFormValues = z.infer<typeof sendSchema>;
 
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const base64 = result.includes(",") ? (result.split(",")[1] ?? "") : result;
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function TemplatesPage() {
   const toast = useToast();
   const { data: apiTemplates, isLoading, isError, error, refetch } = useGetTemplatesQuery();
+  const { data: websites = [] } = useGetCrmWebsitesQuery();
+  const [selectedWebsiteId, setSelectedWebsiteId] = useState("");
   const [sendEmail, { isLoading: isSending }] = useSendTemplateEmailMutation();
 
   const [previewVars, setPreviewVars] = useState({
@@ -72,11 +94,16 @@ export default function TemplatesPage() {
 
   const [composerTemplate, setComposerTemplate] = useState<EmailTemplate | null>(null);
   const [confirmStep, setConfirmStep] = useState(false);
+  const [attachments, setAttachments] = useState<
+    Array<SendEmailAttachmentPayload & { size: number }>
+  >([]);
 
   const form = useForm<SendFormValues>({
     resolver: zodResolver(sendSchema),
-    defaultValues: { to: "", subject: "", body: "", emailId: "" },
+    defaultValues: { to: "", cc: "", bcc: "", subject: "", body: "" },
   });
+
+  const selectedWebsite = websites.find((w) => w.id === selectedWebsiteId);
 
   const apiError = error as ApiError | undefined;
   if (isError && apiError?.status === 403) {
@@ -99,12 +126,47 @@ export default function TemplatesPage() {
   const openComposer = (template: EmailTemplate) => {
     setComposerTemplate(template);
     setConfirmStep(false);
+    setAttachments([]);
+    setSelectedWebsiteId(websites.length === 1 ? (websites[0]?.id ?? "") : "");
     form.reset({
       to: "",
+      cc: "",
+      bcc: "",
       subject: interpolateTemplate(template.subject, previewVars),
       body: interpolateTemplate(template.body, previewVars),
-      emailId: "",
     });
+  };
+
+  const handleAttachFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    const totalSize =
+      attachments.reduce((sum, a) => sum + a.size, 0) +
+      files.reduce((sum, f) => sum + f.size, 0);
+    if (totalSize > 5 * 1024 * 1024) {
+      toast.error("Attachments too large", "Please keep total attachments under 5 MB.");
+      return;
+    }
+    if (attachments.length + files.length > 5) {
+      toast.error("Too many files", "You can attach up to 5 files.");
+      return;
+    }
+
+    try {
+      const encoded = await Promise.all(
+        files.map(async (f) => ({
+          filename: f.name,
+          contentType: f.type || "application/octet-stream",
+          content: await readFileAsBase64(f),
+          size: f.size,
+        })),
+      );
+      setAttachments((prev) => [...prev, ...encoded]);
+    } catch {
+      toast.error("Could not read one or more files");
+    }
   };
 
   const handleConfirmSend = async (values: SendFormValues) => {
@@ -115,14 +177,25 @@ export default function TemplatesPage() {
     try {
       await sendEmail({
         to: values.to.trim(),
+        cc: values.cc?.trim() || undefined,
+        bcc: values.bcc?.trim() || undefined,
         subject: values.subject,
         body: values.body,
-        emailId: values.emailId?.trim() || undefined,
+        websiteId: selectedWebsiteId || undefined,
         templateId: composerTemplate?.id,
+        attachments:
+          attachments.length > 0
+            ? attachments.map(({ filename, content, contentType }) => ({
+                filename,
+                content,
+                contentType,
+              }))
+            : undefined,
       }).unwrap();
       toast.success("Email sent", `Sent to ${values.to}`);
       setComposerTemplate(null);
       setConfirmStep(false);
+      setAttachments([]);
     } catch (err) {
       setConfirmStep(false);
       toast.error("Failed to send email", applyBackendFormErrors(err, form.setError));
@@ -212,11 +285,22 @@ export default function TemplatesPage() {
         onClose={() => {
           setComposerTemplate(null);
           setConfirmStep(false);
+          setAttachments([]);
         }}
         title={composerTemplate ? `Send: ${composerTemplate.name}` : "Send email"}
         size="lg"
       >
         <form onSubmit={form.handleSubmit(handleConfirmSend)} className="space-y-4">
+          <Select
+            label="Website (which site are you sending for?)"
+            value={selectedWebsiteId}
+            onChange={(e) => setSelectedWebsiteId(e.target.value)}
+            options={[
+              { label: "All websites", value: "" },
+              ...websites.map((w) => ({ label: w.domain, value: w.id })),
+            ]}
+          />
+
           <Input
             label="Recipient email"
             type="email"
@@ -225,12 +309,20 @@ export default function TemplatesPage() {
             error={form.formState.errors.to?.message}
             {...form.register("to")}
           />
-          <Input
-            label="Linked Email ID (optional)"
-            placeholder="Optional CRM email ID"
-            error={form.formState.errors.emailId?.message}
-            {...form.register("emailId")}
-          />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="CC (optional)"
+              placeholder="manager@company.com"
+              {...form.register("cc")}
+            />
+            <Input
+              label="BCC (optional)"
+              placeholder="records@company.com"
+              {...form.register("bcc")}
+            />
+          </div>
+
           <Input
             label="Subject"
             required
@@ -245,13 +337,64 @@ export default function TemplatesPage() {
             {...form.register("body")}
           />
 
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-700">
+                Attachments (PDF quotation, datasheet, etc. — max 5 MB)
+              </span>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                <Paperclip className="h-3.5 w-3.5" />
+                Attach file
+                <input
+                  type="file"
+                  multiple
+                  onChange={handleAttachFiles}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {attachments.map((att, idx) => (
+                  <span
+                    key={`${att.filename}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
+                  >
+                    <Paperclip className="h-3 w-3 text-slate-400" />
+                    <span className="max-w-44 truncate">{att.filename}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.filename}`}
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="text-slate-400 hover:text-red-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
           {confirmStep && (
             <div
               role="status"
               className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
             >
-              Confirm sending this email to <strong>{form.getValues("to")}</strong>. Click{" "}
-              <strong>Confirm &amp; Send</strong> to dispatch.
+              Confirm sending this email
+              {selectedWebsite ? (
+                <>
+                  {" "}
+                  for <strong>{selectedWebsite.domain}</strong>
+                </>
+              ) : null}{" "}
+              to <strong>{form.getValues("to")}</strong>
+              {attachments.length > 0
+                ? ` with ${attachments.length} attachment${attachments.length === 1 ? "" : "s"}`
+                : ""}
+              . Click <strong>Confirm &amp; Send</strong> to dispatch.
             </div>
           )}
 

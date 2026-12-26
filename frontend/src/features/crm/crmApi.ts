@@ -29,15 +29,27 @@ export interface CreateManualLeadPayload {
   bodyText: string;
 }
 
+export interface SendEmailAttachmentPayload {
+  filename: string;
+  content: string;
+  contentType?: string;
+}
+
 export interface SendEmailPayload {
   to: string;
+  cc?: string;
+  bcc?: string;
   subject: string;
   body: string;
   emailId?: string;
+  websiteId?: string;
   templateId?: string;
+  leadStatus?: LeadStatus;
+  attachments?: SendEmailAttachmentPayload[];
 }
 
 export const crmApi = baseApi.injectEndpoints({
+  overrideExisting: true,
   endpoints: (b) => ({
     getCrmDashboard: b.query<CrmDashboardStats, CrmDashboardFilters | void>({
       query: (params) => ({ url: "/crm/dashboard", method: "GET", params: params ?? undefined }),
@@ -48,6 +60,28 @@ export const crmApi = baseApi.injectEndpoints({
       transformResponse: (res: Website[] | { items?: Website[] }) =>
         Array.isArray(res) ? res : (res.items ?? []),
       providesTags: ["Website"],
+    }),
+    assignWebsiteLeader: b.mutation<
+      {
+        websiteId: string;
+        department: Department;
+        leaderId: string | null;
+        leaderName: string | null;
+        updatedEmailsCount: number;
+      },
+      {
+        websiteId: string;
+        department: Department;
+        leaderId: string | null;
+        applyToUnassigned?: boolean;
+      }
+    >({
+      query: ({ websiteId, ...data }) => ({
+        url: `/crm/websites/${websiteId}/assign-leader`,
+        method: "PATCH",
+        data,
+      }),
+      invalidatesTags: ["Website", "Email", "Dashboard", "Team"],
     }),
     getTeams: b.query<Team[], { department?: Department | "" } | void>({
       query: (params) => ({ url: "/crm/teams", method: "GET", params: params ?? undefined }),
@@ -133,7 +167,7 @@ export const crmApi = baseApi.injectEndpoints({
     }),
     sendTemplateEmail: b.mutation<void, SendEmailPayload>({
       query: (data) => ({ url: "/crm/emails/send", method: "POST", data }),
-      invalidatesTags: ["Email"],
+      invalidatesTags: ["Email", "Dashboard"],
     }),
     syncInbox: b.mutation<{ imported: number; skipped: number }, void>({
       query: () => ({ url: "/crm/emails/sync", method: "POST" }),
@@ -175,6 +209,7 @@ export const crmApi = baseApi.injectEndpoints({
 export const {
   useGetCrmDashboardQuery,
   useGetCrmWebsitesQuery,
+  useAssignWebsiteLeaderMutation,
   useGetTeamsQuery,
   useGetTeamDetailQuery,
   useCreateTeamMutation,

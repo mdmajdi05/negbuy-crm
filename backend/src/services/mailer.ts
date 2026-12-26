@@ -1,11 +1,20 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { env } from "../config/env.ts";
 
+export interface MailAttachmentInput {
+  filename: string;
+  content: string;
+  contentType?: string;
+}
+
 export interface SendMailOptions {
   to: string;
+  cc?: string;
+  bcc?: string;
   subject: string;
   text: string;
   replyTo?: string;
+  attachments?: MailAttachmentInput[];
 }
 
 export function isSmtpConfigured(): boolean {
@@ -44,9 +53,16 @@ export async function sendSmtpMail(options: SendMailOptions): Promise<{ messageI
   const info = await transporter.sendMail({
     from: env.smtpFrom || env.smtpUser,
     to: options.to,
+    cc: options.cc || undefined,
+    bcc: options.bcc || undefined,
     subject: options.subject,
     text: options.text,
     replyTo: options.replyTo,
+    attachments: options.attachments?.map((a) => ({
+      filename: a.filename,
+      content: Buffer.from(a.content, "base64"),
+      contentType: a.contentType || undefined,
+    })),
   });
 
   return { messageId: info.messageId };

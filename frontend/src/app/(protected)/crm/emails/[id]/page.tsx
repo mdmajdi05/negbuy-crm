@@ -139,8 +139,28 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
                   </Badge>
                   <Badge variant="info">{email.category}</Badge>
                   <Badge variant="neutral">{email.department}</Badge>
+                  <Badge
+                    variant={
+                      email.replyStatus === "SENT"
+                        ? "success"
+                        : email.replyStatus === "REJECTED"
+                          ? "danger"
+                          : "warning"
+                    }
+                  >
+                    Reply: {email.replyStatus ?? "PENDING"}
+                  </Badge>
                 </div>
               </div>
+
+              {email.replyStatus === "REJECTED" && email.replyError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"
+                >
+                  <strong>Delivery Rejected:</strong> {email.replyError}
+                </div>
+              )}
 
               {sandboxedDoc ? (
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -161,8 +181,8 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
                 <div className="border-t border-slate-200 pt-4">
                   <h2 className="text-sm font-semibold text-slate-900">Attachments</h2>
                   <ul className="mt-2 flex flex-wrap gap-2">
-                    {email.attachments.map((att) => (
-                      <li key={att.id}>
+                    {email.attachments.map((att, idx) => (
+                      <li key={att.id ?? `${att.filename}-${idx}`}>
                         <a
                           href={att.url}
                           target="_blank"
@@ -184,9 +204,9 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
               <h2 className="text-base font-semibold text-slate-900">Replies</h2>
               {email.replies && email.replies.length > 0 ? (
                 <div className="space-y-3">
-                  {email.replies.map((reply) => (
+                  {email.replies.map((reply, idx) => (
                     <div
-                      key={reply.id}
+                      key={reply.id ?? `${reply.sentAt}-${idx}`}
                       className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm"
                     >
                       <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500">
@@ -256,8 +276,11 @@ export default function EmailDetailPage({ params }: { params: Promise<{ id: stri
               <h2 className="text-base font-semibold text-slate-900">Assignment History</h2>
               {email.assignmentHistory && email.assignmentHistory.length > 0 ? (
                 <ul className="space-y-3 text-xs">
-                  {email.assignmentHistory.map((item) => (
-                    <li key={item.id} className="border-l-2 border-blue-600 pl-3">
+                  {email.assignmentHistory.map((item, idx) => (
+                    <li
+                      key={item.id ?? `${item.createdAt}-${idx}`}
+                      className="border-l-2 border-blue-600 pl-3"
+                    >
                       <p className="font-medium text-slate-900">
                         {item.assignedToUserName ?? item.assignedToTeamName ?? "Updated"}
                       </p>

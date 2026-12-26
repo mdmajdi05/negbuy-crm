@@ -87,6 +87,7 @@ export type Department = "SALES" | "PURCHASE";
 export type EmailCategory = "LEAD" | "ENQUIRY" | "UNCLASSIFIED";
 export type EmailLabel = "VALID" | "SPAM" | "UNREVIEWED";
 export type LeadStatus = "NEW" | "CONTACTED" | "QUOTED" | "WON" | "LOST";
+export type ReplyStatus = "PENDING" | "SENT" | "REJECTED";
 
 export interface EmailAttachment {
   id: string;
@@ -128,6 +129,9 @@ export interface Email {
   department: Department;
   label: EmailLabel;
   leadStatus: LeadStatus;
+  replyStatus?: ReplyStatus;
+  replyError?: string | null;
+  lastRepliedAt?: string | null;
   teamId?: string | null;
   teamName?: string | null;
   assigneeId?: string | null;
@@ -147,6 +151,7 @@ export interface EmailFilters {
   category?: EmailCategory | "";
   department?: Department | "";
   label?: EmailLabel | "";
+  replyStatus?: ReplyStatus | "";
   teamId?: string;
   assigneeId?: string;
   q?: string;
@@ -241,6 +246,19 @@ export interface Website {
   metaDescription?: string | null;
   logoUrl?: string | null;
   isActive?: boolean;
+  mailboxes?: Array<{ address: string; department: Department }>;
+  defaultLeaderId?: string | null;
+  defaultLeaderName?: string | null;
+  defaultTeamId?: string | null;
+  defaultTeamName?: string | null;
+  salesLeaderId?: string | null;
+  salesLeaderName?: string | null;
+  salesTeamId?: string | null;
+  salesTeamName?: string | null;
+  purchaseLeaderId?: string | null;
+  purchaseLeaderName?: string | null;
+  purchaseTeamId?: string | null;
+  purchaseTeamName?: string | null;
   createdAt?: string;
 }
 

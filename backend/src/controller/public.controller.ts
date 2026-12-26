@@ -25,6 +25,15 @@ export async function submitPublicEnquiry(req: Request, res: Response) {
   }
 
   const dept = department === "PURCHASE" ? "PURCHASE" : "SALES";
+  const routedLeaderId =
+    dept === "PURCHASE"
+      ? (website.purchaseLeaderId ?? website.defaultLeaderId ?? null)
+      : (website.salesLeaderId ?? website.defaultLeaderId ?? null);
+  const routedTeamId =
+    dept === "PURCHASE"
+      ? (website.purchaseTeamId ?? website.defaultTeamId ?? null)
+      : (website.salesTeamId ?? website.defaultTeamId ?? null);
+
   const created = await Email.create({
     websiteId: website._id,
     fromName: name ? String(name).trim() : null,
@@ -37,6 +46,8 @@ export async function submitPublicEnquiry(req: Request, res: Response) {
     department: dept,
     label: "UNREVIEWED",
     leadStatus: "NEW",
+    assigneeId: routedLeaderId,
+    teamId: routedTeamId,
     source: "EMAIL",
   });
 

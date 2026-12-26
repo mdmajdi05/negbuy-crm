@@ -2,6 +2,7 @@
 
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   ClipboardList,
   Globe,
@@ -9,6 +10,7 @@ import {
   Mail,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -38,40 +40,55 @@ function KpiCard({
   value,
   subtitle,
   icon,
+  href,
   tone = "slate",
 }: {
   label: string;
   value: number;
   subtitle?: string;
   icon: ReactNode;
+  href?: string;
   tone?: "blue" | "emerald" | "indigo" | "amber" | "rose" | "slate";
 }) {
   const toneClasses = {
-    blue: "bg-blue-50 text-blue-700 border-blue-100",
-    emerald: "bg-emerald-50 text-emerald-700 border-emerald-100",
-    indigo: "bg-indigo-50 text-indigo-700 border-indigo-100",
-    amber: "bg-amber-50 text-amber-700 border-amber-100",
-    rose: "bg-rose-50 text-rose-700 border-rose-100",
-    slate: "bg-slate-100 text-slate-700 border-slate-200",
+    blue: "bg-blue-50 text-blue-600 ring-blue-100",
+    emerald: "bg-emerald-50 text-emerald-600 ring-emerald-100",
+    indigo: "bg-indigo-50 text-indigo-600 ring-indigo-100",
+    amber: "bg-amber-50 text-amber-600 ring-amber-100",
+    rose: "bg-rose-50 text-rose-600 ring-rose-100",
+    slate: "bg-slate-100 text-slate-600 ring-slate-200",
   }[tone];
 
-  return (
-    <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-2xs transition-shadow hover:shadow-xs">
+  const inner = (
+    <div className="group relative flex h-full flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-5 shadow-2xs transition-all hover:border-slate-300 hover:shadow-sm">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium text-slate-500">{label}</p>
-          <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+          <p className="mt-2.5 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
             {value.toLocaleString()}
           </p>
         </div>
         <div
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${toneClasses}`}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 ${toneClasses}`}
         >
           {icon}
         </div>
       </div>
-      {subtitle && <p className="mt-2.5 text-xs text-slate-500">{subtitle}</p>}
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <span className="truncate text-xs text-slate-500">{subtitle ?? "View details"}</span>
+        {href && (
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-blue-600" />
+        )}
+      </div>
     </div>
+  );
+
+  return href ? (
+    <Link href={href} className="block h-full">
+      {inner}
+    </Link>
+  ) : (
+    inner
   );
 }
 
@@ -101,30 +118,33 @@ function DailyVolumeChart({
           ))}
         </div>
 
-        <div className="relative flex flex-1 items-end justify-around gap-4 border-b border-l border-slate-200 px-4 pb-6 pt-2">
+        <div className="relative flex flex-1 items-end justify-around gap-2 overflow-x-auto border-b border-l border-slate-200 px-4 pb-6 pt-2">
           <div className="pointer-events-none absolute inset-x-0 top-2 border-t border-dashed border-slate-100" />
           <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-slate-100" />
 
           {data.map((day) => {
-            const leadHeight = Math.max(day.leads > 0 ? 10 : 2, (day.leads / maxVal) * 100);
-            const enqHeight = Math.max(day.enquiries > 0 ? 10 : 2, (day.enquiries / maxVal) * 100);
+            const leadHeight = Math.max(day.leads > 0 ? 8 : 2, (day.leads / maxVal) * 100);
+            const enqHeight = Math.max(day.enquiries > 0 ? 8 : 2, (day.enquiries / maxVal) * 100);
 
             return (
-              <div key={day.date} className="group relative flex h-full flex-col items-center justify-end">
-                <div className="flex h-full items-end gap-1.5">
+              <div
+                key={day.date}
+                className="group relative flex h-full min-w-10 flex-col items-center justify-end"
+              >
+                <div className="flex h-full items-end gap-1">
                   <div
-                    className="w-6 rounded-t-md bg-blue-600 transition-all group-hover:bg-blue-700"
+                    className="w-3.5 sm:w-4 rounded-t-sm bg-blue-600 transition-all group-hover:bg-blue-700"
                     style={{ height: `${leadHeight}%` }}
-                    title={`Leads: ${day.leads}`}
+                    title={`${day.date} · Leads: ${day.leads}`}
                   />
                   <div
-                    className="w-6 rounded-t-md bg-emerald-500 transition-all group-hover:bg-emerald-600"
+                    className="w-3.5 sm:w-4 rounded-t-sm bg-emerald-500 transition-all group-hover:bg-emerald-600"
                     style={{ height: `${enqHeight}%` }}
-                    title={`Enquiries: ${day.enquiries}`}
+                    title={`${day.date} · Enquiries: ${day.enquiries}`}
                   />
                 </div>
-                <span className="absolute -bottom-6 whitespace-nowrap text-[11px] font-medium text-slate-500">
-                  {day.date}
+                <span className="absolute -bottom-6 whitespace-nowrap text-[10px] font-medium text-slate-500">
+                  {day.date.slice(5)}
                 </span>
               </div>
             );
@@ -255,11 +275,19 @@ export default function CrmDashboardPage() {
     data?.volumeByWebsite.reduce((sum, w) => sum + w.count, 0) ?? 1,
   );
 
+  const totalInbound = Math.max(1, (data?.totalLeads ?? 0) + (data?.totalEnquiries ?? 0));
+
   return (
     <div className="mx-auto max-w-7xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">CRM Overview</h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">CRM Overview</h1>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              Live
+            </span>
+          </div>
           <p className="mt-1 text-sm text-slate-500">
             Pipeline metrics, inbound mail triage, and team capacity.
           </p>
@@ -267,17 +295,42 @@ export default function CrmDashboardPage() {
         <div className="flex items-center gap-2">
           <Link href="/crm/emails">
             <Button variant="outline" size="sm">
+              <Mail className="h-4 w-4" />
               View Emails
             </Button>
           </Link>
           <Link href="/crm/emails?category=LEAD">
-            <Button size="sm">View Leads</Button>
+            <Button size="sm">
+              <TrendingUp className="h-4 w-4" />
+              View Leads
+            </Button>
           </Link>
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs">
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="rounded-xl border border-slate-200/90 bg-white px-4 py-3.5 shadow-2xs">
+        <div className="mb-2.5 flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Filters
+          </span>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setWebsiteId("");
+                setDepartment("");
+                setFrom("");
+                setTo("");
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset filters
+            </button>
+          )}
+        </div>
+        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Select
             label="Website domain"
             value={websiteId}
@@ -299,20 +352,6 @@ export default function CrmDashboardPage() {
           />
           <Input label="From" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
           <Input label="To" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          <Button
-            variant="ghost"
-            disabled={!hasFilters}
-            onClick={() => {
-              setWebsiteId("");
-              setDepartment("");
-              setFrom("");
-              setTo("");
-            }}
-            className="h-10"
-          >
-            <RotateCcw className="h-4 w-4" />
-            Reset
-          </Button>
         </div>
       </div>
 
@@ -333,12 +372,16 @@ export default function CrmDashboardPage() {
             <KpiCard
               label="Total Leads"
               value={data.totalLeads}
+              subtitle="Converted or manual leads"
+              href="/crm/emails?category=LEAD"
               tone="blue"
               icon={<TrendingUp className="h-5 w-5" />}
             />
             <KpiCard
               label="Total Enquiries"
               value={data.totalEnquiries}
+              subtitle="Inbound website & mail enquiries"
+              href="/crm/emails"
               tone="indigo"
               icon={<Mail className="h-5 w-5" />}
             />
@@ -346,12 +389,15 @@ export default function CrmDashboardPage() {
               label="Active Teams"
               value={data.totalTeams}
               subtitle={`${data.salesTeams} Sales · ${data.purchaseTeams} Purchase`}
+              href="/crm/teams"
               tone="slate"
               icon={<Users className="h-5 w-5" />}
             />
             <KpiCard
               label="Open Tasks"
               value={data.openTasks}
+              subtitle="Pending team follow-ups"
+              href="/crm/tasks"
               tone="amber"
               icon={<ClipboardList className="h-5 w-5" />}
             />
@@ -361,21 +407,24 @@ export default function CrmDashboardPage() {
             <KpiCard
               label="Unassigned Emails"
               value={data.unassignedEmails}
-              subtitle="Awaiting team or member routing"
+              subtitle={`${Math.round((data.unassignedEmails / totalInbound) * 100)}% awaiting routing`}
+              href="/crm/emails"
               tone="slate"
               icon={<Inbox className="h-5 w-5" />}
             />
             <KpiCard
               label="Valid Emails"
               value={data.validEmails}
-              subtitle="Verified quotation enquiries"
+              subtitle={`${Math.round((data.validEmails / totalInbound) * 100)}% verified enquiries`}
+              href="/crm/emails?label=VALID"
               tone="emerald"
               icon={<CheckCircle2 className="h-5 w-5" />}
             />
             <KpiCard
               label="Spam Filtered"
               value={data.spamEmails}
-              subtitle="Marked as spam or promotional"
+              subtitle={`${Math.round((data.spamEmails / totalInbound) * 100)}% marked as spam`}
+              href="/crm/emails?label=SPAM"
               tone="rose"
               icon={<ShieldAlert className="h-5 w-5" />}
             />
@@ -421,13 +470,14 @@ export default function CrmDashboardPage() {
                 {data.volumeByWebsite.map((item) => {
                   const pct = Math.round((item.count / totalWebsiteVolume) * 100);
                   return (
-                    <div
+                    <Link
                       key={item.websiteId}
-                      className="grid items-center gap-3 py-3 sm:grid-cols-12"
+                      href={`/crm/emails?websiteId=${item.websiteId}`}
+                      className="group grid items-center gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-slate-50 sm:grid-cols-12"
                     >
                       <div className="flex items-center gap-2.5 sm:col-span-4">
-                        <Globe className="h-4 w-4 text-slate-400 shrink-0" />
-                        <span className="truncate text-sm font-medium text-slate-800">
+                        <Globe className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-blue-600" />
+                        <span className="truncate text-sm font-medium text-slate-800 group-hover:text-blue-700">
                           {item.domain}
                         </span>
                       </div>
@@ -443,7 +493,7 @@ export default function CrmDashboardPage() {
                         <span className="text-xs text-slate-400">{pct}%</span>
                         <span className="font-semibold text-slate-900">{item.count}</span>
                       </div>
-                    </div>
+                    </Link>
                   );
                 })}
               </div>
