@@ -1,0 +1,35 @@
+[Unit]
+Description=Mail Server API & LMTP Service (mail.negbuy.tech)
+After=network-online.target postgresql.service postfix.service rspamd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Group=__SERVICE_USER__
+WorkingDirectory=__APP_DIR__
+Environment=NODE_ENV=production
+EnvironmentFile=__APP_DIR__/.env
+ExecStart=/usr/bin/env node __APP_DIR__/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Security hardening
+# NOTE: NoNewPrivileges MUST stay false here because the API invokes
+# /usr/local/bin/provision-mail-domain-sudo (sudo -n wrapper) for DKIM keygen.
+# Do NOT add User to the _rspamd group.
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadOnlyPaths=/etc
+ReadWritePaths=__APP_DIR__
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mail-api
+
+[Install]
+WantedBy=multi-user.target

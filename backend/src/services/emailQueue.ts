@@ -1,5 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
+import mongoose from "mongoose";
 import { env } from "../config/env.ts";
 import { Email } from "../models/crm/email.model.ts";
 import { EmailJob } from "../models/crm/emailJob.model.ts";
@@ -95,7 +96,7 @@ async function executeSend(payload: OutboundEmailJobPayload): Promise<string> {
 }
 
 async function pollMongoQueueOnce(): Promise<void> {
-  if (mongoWorkerRunning) return;
+  if (mongoWorkerRunning || mongoose.connection.readyState !== 1) return;
   mongoWorkerRunning = true;
 
   try {
@@ -142,6 +143,10 @@ async function pollMongoQueueOnce(): Promise<void> {
         await markEmailResult(payload, { ok: false, error: message });
       }
     }
+  } catch (err) {
+    // Do not crash the API server on transient MongoDB network resets (e.g. Atlas ECONNRESET).
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[Queue] MongoDB poll skipped due to transient error: ${message}`);
   } finally {
     mongoWorkerRunning = false;
   }

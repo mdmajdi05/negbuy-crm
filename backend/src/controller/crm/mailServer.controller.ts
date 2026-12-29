@@ -1,0 +1,780 @@
+import type { NextFunction, Response } from "express";
+import type { AuthedRequest } from "../../middleware/auth.ts";
+import { recordAuditLog } from "../../models/auditLog.model.ts";
+import { Mailbox } from "../../models/cms/mailbox.model.ts";
+import { Website } from "../../models/cms/website.model.ts";
+import {
+  getMailServerConnectionSummary,
+  MailServerError,
+  mailApiFetch,
+  mailServerHealthz,
+  mapCrmRoleToMailRole,
+  type MailServerActor,
+} from "../../services/mailServerClient.ts";
+
+function getActor(req: AuthedRequest): MailServerActor {
+  const user = req.user!;
+  return {
+    id: String(user._id),
+    role: mapCrmRoleToMailRole(user.role),
+  };
+}
+
+function isAdminLike(req: AuthedRequest): boolean {
+  return req.user?.role === "SUPER_ADMIN" || req.user?.role === "ADMIN";
+}
+
+function handleMailError(err: unknown, res: Response, next: NextFunction) {
+  if (err instanceof MailServerError) {
+    res.status(err.status).json({
+      error: {
+        code: err.code,
+        message: err.message,
+        ...(err.details ? { details: err.details } : {}),
+      },
+    });
+    return;
+  }
+  next(err);
+}
+
+function buildQuery(params: Record<string, unknown>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === "") continue;
+    sp.set(k, String(v));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+async function getScopedMailboxAddresses(req: AuthedRequest): Promise<Set<string> | null> {
+  if (isAdminLike(req)) return null; // null = unrestricted (admin / super_admin)
+  const dept = req.user?.department;
+  if (!dept) return new Set();
+  const rows = await Mailbox.find({ isActive: true, department: dept }).select("address").lean();
+  return new Set(rows.map((r) => String(r.address).toLowerCase()));
+}
+
+function assertMailboxAllowed(allowed: Set<string> | null, address: string): boolean {
+  if (!allowed) return true;
+  return allowed.has(address.toLowerCase());
+}
+
+// ── Connection & Health ───────────────────────────────────────────────────────
+export async function getMailConnectionStatus(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const summary = getMailServerConnectionSummary();
+    const healthz = summary.configured ? await mailServerHealthz() : null;
+    res.json({
+      data: {
+        ...summary,
+        healthz,
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailReadiness(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const summary = getMailServerConnectionSummary();
+    if (!summary.configured) {
+      res.json({
+        data: {
+          status: "not_configured",
+          externalMailDelivery: "not_verified",
+          connection: summary,
+          checks: {
+            api_connection: {
+              status: "not_configured",
+              detail: "Set MAIL_API_BASE_URL, MAIL_API_TOKEN, and MAIL_CRM_IDENTITY_SECRET in backend/.env.",
+            },
+          },
+          checkedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+
+    const ready = await mailApiFetch<Record<string, unknown>>(
+      "/v1/health/ready",
+      { method: "GET" },
+      getActor(req),
+    );
+    res.json({
+      data: {
+        ...ready,
+        connection: summary,
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+// ── Domains & DNS ─────────────────────────────────────────────────────────────
+export async function listMailDomains(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const allowed = await getScopedMailboxAddresses(req);
+    const data = await mailApiFetch<{ domains: Array<{ id: string; domain: string; [k: string]: unknown }> }>(
+      "/v1/domains",
+      { method: "GET" },
+      getActor(req),
+    );
+    if (!allowed) {
+      res.json({ data });
+      return;
+    }
+    const allowedDomains = new Set(Array.from(allowed).map((a) => a.split("@")[1]).filter(Boolean));
+    res.json({
+      data: {
+        domains: (data.domains ?? []).filter((d) => allowedDomains.has(String(d.domain).toLowerCase())),
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function createMailDomain(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/domains", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function provisionMailDomain(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/provision`, { method: "POST" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailDomainDns(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/dns-records`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function addMailDomainDns(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(
+      `/v1/domains/${id}/dns-records`,
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function deleteMailDomainDns(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const recordId = encodeURIComponent(String(req.params.recordId));
+    const data = await mailApiFetch(
+      `/v1/domains/${id}/dns-records/${recordId}`,
+      { method: "DELETE" },
+      getActor(req),
+    );
+    await recordAuditLog(req, {
+      action: "mail.dns_record_deleted",
+      targetType: "mail_domain",
+      targetId: String(req.params.id),
+      details: { recordId: String(req.params.recordId) },
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function verifyMailDomainDns(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/verify`, { method: "POST" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function activateMailDomain(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/activate`, { method: "POST" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function disableMailDomain(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(
+      `/v1/domains/${id}`,
+      { method: "PATCH", body: { active: false } },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailDomainReadiness(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/readiness`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+// ── Mailboxes ─────────────────────────────────────────────────────────────────
+export async function listMailMailboxes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const allowed = await getScopedMailboxAddresses(req);
+    if (allowed && allowed.size === 0) {
+      res.json({ data: { mailboxes: [] } });
+      return;
+    }
+    const qs = buildQuery({
+      domainId: req.query.domainId,
+      domain: req.query.domain,
+      mailboxes: allowed ? Array.from(allowed).join(",") : undefined,
+    });
+    const data = await mailApiFetch<{ mailboxes: Array<{ address: string; [k: string]: unknown }> }>(
+      `/v1/mailboxes${qs}`,
+      { method: "GET" },
+      getActor(req),
+    );
+    if (!allowed) {
+      res.json({ data });
+      return;
+    }
+    res.json({
+      data: {
+        mailboxes: (data.mailboxes ?? []).filter((b) =>
+          allowed.has(String(b.address).toLowerCase()),
+        ),
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+function normalizeDomain(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+}
+
+function inferDepartment(address: string, fallback: "SALES" | "PURCHASE" = "SALES"): "SALES" | "PURCHASE" {
+  const local = (address.split("@")[0] ?? "").toLowerCase();
+  if (local.includes("purchase") || local.includes("procure") || local.includes("vendor") || local.includes("buy")) {
+    return "PURCHASE";
+  }
+  if (local.includes("sales") || local.includes("rfq") || local.includes("quote")) {
+    return "SALES";
+  }
+  return fallback;
+}
+
+/**
+ * Safe one-way additive synchronization from Mail Server PostgreSQL mailboxes into CRM MongoDB Mailbox records.
+ * NEVER deletes mailboxes or emails, and NEVER overwrites existing CRM department assignments.
+ */
+export async function syncMailboxesWithCrm(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const defaultDeptRaw = String((req.body as { defaultDepartment?: string } | undefined)?.defaultDepartment ?? "SALES").toUpperCase();
+    const defaultDepartment: "SALES" | "PURCHASE" = defaultDeptRaw === "PURCHASE" ? "PURCHASE" : "SALES";
+
+    const mailData = await mailApiFetch<{
+      mailboxes: Array<{ address: string; active: boolean; domain?: string; display_name?: string | null }>;
+    }>("/v1/mailboxes", { method: "GET" }, getActor(req));
+
+    const [websites, crmMailboxes] = await Promise.all([
+      Website.find({}).select("_id domain isActive").lean(),
+      Mailbox.find({}).select("_id address websiteId department isActive").lean(),
+    ]);
+
+    const websiteByDomain = new Map<string, { _id: unknown; domain: string }>();
+    for (const w of websites) {
+      websiteByDomain.set(normalizeDomain(String(w.domain)), { _id: w._id, domain: String(w.domain) });
+    }
+
+    const crmByAddress = new Map<string, { _id: unknown; address: string; isActive: boolean; department: string }>();
+    for (const mb of crmMailboxes) {
+      crmByAddress.set(String(mb.address).toLowerCase(), {
+        _id: mb._id,
+        address: String(mb.address).toLowerCase(),
+        isActive: Boolean(mb.isActive),
+        department: String(mb.department ?? "SALES"),
+      });
+    }
+
+    const createdInCrm: Array<{ address: string; domain: string; department: string }> = [];
+    const alreadyMatched: Array<{ address: string; activeMismatch: boolean }> = [];
+    const skippedNoMatchingWebsite: Array<{ address: string; domain: string }> = [];
+    const seenAddresses = new Set<string>();
+
+    for (const msBox of mailData.mailboxes ?? []) {
+      const address = String(msBox.address ?? "").trim().toLowerCase();
+      if (!address.includes("@")) continue;
+      seenAddresses.add(address);
+
+      const domain = normalizeDomain(msBox.domain || address.split("@")[1] || "");
+      const existing = crmByAddress.get(address);
+      if (existing) {
+        alreadyMatched.push({
+          address,
+          activeMismatch: existing.isActive !== Boolean(msBox.active),
+        });
+        continue;
+      }
+
+      const site = websiteByDomain.get(domain);
+      if (!site) {
+        skippedNoMatchingWebsite.push({ address, domain });
+        continue;
+      }
+
+      const dept = inferDepartment(address, defaultDepartment);
+      await Mailbox.create({
+        websiteId: site._id,
+        address,
+        department: dept,
+        isActive: Boolean(msBox.active),
+      });
+      createdInCrm.push({ address, domain: site.domain, department: dept });
+    }
+
+    const crmOnlyMailboxes = Array.from(crmByAddress.keys()).filter((addr) => !seenAddresses.has(addr));
+    const activeMismatchCount = alreadyMatched.filter((m) => m.activeMismatch).length;
+
+    await recordAuditLog(req, {
+      action: "mail.mailboxes_synced",
+      targetType: "mail_mailbox_sync",
+      details: {
+        createdInCrmCount: createdInCrm.length,
+        alreadyMatchedCount: alreadyMatched.length,
+        skippedNoMatchingWebsiteCount: skippedNoMatchingWebsite.length,
+        crmOnlyCount: crmOnlyMailboxes.length,
+        activeMismatchCount,
+      },
+    });
+
+    res.json({
+      data: {
+        createdInCrm,
+        alreadyMatchedCount: alreadyMatched.length,
+        skippedNoMatchingWebsite,
+        crmOnlyMailboxes,
+        activeMismatchCount,
+        note: "Additive sync only: no mailboxes or emails were deleted, and existing CRM department assignments were preserved.",
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function listDomainMailMailboxes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/mailboxes`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function createMailMailbox(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/mailboxes", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function updateMailMailbox(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/mailboxes/${id}`, { method: "PATCH", body: req.body }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+// ── Messages (Unified Inbox, Spam, Sent, Compose, Reply, Forward) ────────────
+export async function listMailMessages(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const allowed = await getScopedMailboxAddresses(req);
+    const requestedMailbox = typeof req.query.mailbox === "string" ? req.query.mailbox.trim().toLowerCase() : "";
+    if (allowed && allowed.size === 0) {
+      res.json({ data: { messages: [], nextBefore: null } });
+      return;
+    }
+    if (allowed && requestedMailbox && !allowed.has(requestedMailbox)) {
+      res.status(403).json({
+        error: { code: "FORBIDDEN", message: "You do not have access to this mailbox" },
+      });
+      return;
+    }
+
+    const qs = buildQuery({
+      domainId: req.query.domainId,
+      mailboxId: req.query.mailboxId,
+      mailbox: requestedMailbox || undefined,
+      // Pass allowed mailbox list to Mail Server so filtering occurs in SQL BEFORE pagination.
+      mailboxes: allowed ? Array.from(allowed).join(",") : undefined,
+      folder: req.query.folder ?? "inbox",
+      limit: req.query.limit ?? 50,
+      before: req.query.before,
+      search: req.query.search,
+    });
+    const data = await mailApiFetch<{
+      messages: Array<{ mailbox_address?: string; [k: string]: unknown }>;
+      nextBefore: string | null;
+    }>(`/v1/messages${qs}`, { method: "GET" }, getActor(req));
+
+    if (!allowed) {
+      res.json({ data });
+      return;
+    }
+    res.json({
+      data: {
+        messages: (data.messages ?? []).filter((m) =>
+          allowed.has(String(m.mailbox_address ?? "").toLowerCase()),
+        ),
+        nextBefore: data.nextBefore ?? null,
+      },
+    });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const allowed = await getScopedMailboxAddresses(req);
+    const data = await mailApiFetch<{ mailbox_address?: string; [k: string]: unknown }>(
+      `/v1/messages/${id}`,
+      { method: "GET" },
+      getActor(req),
+    );
+    if (!assertMailboxAllowed(allowed, String(data.mailbox_address ?? ""))) {
+      res.status(403).json({
+        error: { code: "FORBIDDEN", message: "You do not have access to this message" },
+      });
+      return;
+    }
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function updateMailMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const allowed = await getScopedMailboxAddresses(req);
+    if (allowed) {
+      const existing = await mailApiFetch<{ mailbox_address?: string }>(
+        `/v1/messages/${id}`,
+        { method: "GET" },
+        getActor(req),
+      );
+      if (!assertMailboxAllowed(allowed, String(existing.mailbox_address ?? ""))) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You do not have access to this message" },
+        });
+        return;
+      }
+    }
+    const data = await mailApiFetch(`/v1/messages/${id}`, { method: "PATCH", body: req.body }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function sendMailMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const allowed = await getScopedMailboxAddresses(req);
+    const from = String((req.body as { from?: string } | undefined)?.from ?? "").toLowerCase();
+    if (allowed && (!from || !allowed.has(from))) {
+      res.status(403).json({
+        error: { code: "FORBIDDEN", message: "You do not have permission to send from this mailbox" },
+      });
+      return;
+    }
+    const data = await mailApiFetch("/v1/send", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function replyMailMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const allowed = await getScopedMailboxAddresses(req);
+    if (allowed) {
+      const existing = await mailApiFetch<{ mailbox_address?: string }>(
+        `/v1/messages/${id}`,
+        { method: "GET" },
+        getActor(req),
+      );
+      if (!assertMailboxAllowed(allowed, String(existing.mailbox_address ?? ""))) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You do not have permission to reply to this message" },
+        });
+        return;
+      }
+    }
+    const data = await mailApiFetch(
+      `/v1/messages/${id}/reply`,
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function forwardMailMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const allowed = await getScopedMailboxAddresses(req);
+    const from = String((req.body as { from?: string } | undefined)?.from ?? "").toLowerCase();
+    if (allowed) {
+      if (!from || !allowed.has(from)) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You do not have permission to forward from this mailbox" },
+        });
+        return;
+      }
+      const existing = await mailApiFetch<{ mailbox_address?: string }>(
+        `/v1/messages/${id}`,
+        { method: "GET" },
+        getActor(req),
+      );
+      if (!assertMailboxAllowed(allowed, String(existing.mailbox_address ?? ""))) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You do not have access to this message" },
+        });
+        return;
+      }
+    }
+    const data = await mailApiFetch(
+      `/v1/messages/${id}/forward`,
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+// ── Retention, Protected Senders, Deleted, Cleanup, Purge, Audit ─────────────
+export async function getMailRetention(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/retention", { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function updateMailRetention(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/retention", { method: "PATCH", body: req.body }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function listMailProtectedSenders(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/protected-senders", { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function addMailProtectedSender(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch(
+      "/v1/protected-senders",
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function removeMailProtectedSender(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/protected-senders/${id}`, { method: "DELETE" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function listMailDeletedMessages(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const qs = buildQuery({
+      limit: req.query.limit ?? 50,
+      before: req.query.before,
+      search: req.query.search,
+    });
+    const data = await mailApiFetch(`/v1/deleted-messages${qs}`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function restoreMailDeletedMessage(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(
+      `/v1/deleted-messages/${id}/restore`,
+      { method: "POST" },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function previewMailCleanup(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch(
+      "/v1/cleanup/preview",
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function executeMailCleanup(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch(
+      "/v1/cleanup/execute",
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function previewMailPurge(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch(
+      "/v1/purge/preview",
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function executeMailPurge(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch(
+      "/v1/purge/execute",
+      { method: "POST", body: req.body },
+      getActor(req),
+    );
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function listMailAuditLogs(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const qs = buildQuery({
+      limit: req.query.limit ?? 50,
+      beforeId: req.query.beforeId,
+    });
+    const data = await mailApiFetch(`/v1/audit-logs${qs}`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+// ── End-to-End Test Workflows ─────────────────────────────────────────────────
+export async function startMailInboundTest(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/test/inbound", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function startMailOutboundTest(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/test/outbound", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function startMailReplyTest(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/test/reply", { method: "POST", body: req.body }, getActor(req));
+    res.status(201).json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailTestRun(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/test/runs/${id}`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}

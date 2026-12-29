@@ -50,6 +50,20 @@ const emailSchema = new Schema(
     },
     replyError: { type: String, default: null },
     lastRepliedAt: { type: Date, default: null },
+    // Separate business workflow status (independent from technical replyStatus & read/unread)
+    workflowStatus: { type: String, default: "UNREAD", index: true },
+    followUpDate: { type: Date, default: null },
+    internalNotes: {
+      type: [
+        {
+          authorId: { type: String, default: null },
+          authorName: { type: String, required: true },
+          text: { type: String, required: true },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     teamId: { type: Schema.Types.ObjectId, ref: "Team", default: null },
     assigneeId: { type: Schema.Types.ObjectId, ref: "User", default: null },
     receivedAt: { type: Date, default: Date.now },

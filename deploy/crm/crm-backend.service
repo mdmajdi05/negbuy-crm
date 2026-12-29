@@ -1,0 +1,22 @@
+[Unit]
+Description=ERP/CRM Express Backend API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Group=__SERVICE_USER__
+WorkingDirectory=__APP_DIR__/backend
+Environment=NODE_ENV=production
+EnvironmentFile=__APP_DIR__/backend/.env
+ExecStart=/usr/bin/env node --experimental-strip-types src/server.ts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

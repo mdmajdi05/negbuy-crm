@@ -19,7 +19,11 @@ export interface ModuleNavItem {
     | "search"
     | "share-2"
     | "user-check"
-    | "user-plus";
+    | "user-plus"
+    | "activity"
+    | "inbox"
+    | "clock"
+    | "server";
   permission?: Permission;
   roles?: Role[];
   children?: ModuleNavItem[];
@@ -117,6 +121,76 @@ export const ERP_MODULES: ErpModuleDefinition[] = [
             icon: "check-square",
             permission: "crm:tasks:read",
           },
+        ],
+      },
+      {
+        label: "Mail Server",
+        href: "/crm/mail",
+        icon: "server",
+        permission: "crm:emails:read",
+        children: [
+          {
+            label: "Unified Inbox",
+            href: "/crm/mail",
+            icon: "inbox",
+            permission: "crm:emails:read",
+          },
+          {
+            label: "Health & Setup",
+            href: "/crm/mail/health",
+            icon: "activity",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
+            label: "Domains & DNS",
+            href: "/crm/mail/domains",
+            icon: "globe",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
+            label: "Mailboxes",
+            href: "/crm/mail/mailboxes",
+            icon: "mail",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
+            label: "Retention & Cleanup",
+            href: "/crm/mail/retention",
+            icon: "clock",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
+            label: "Audit Logs",
+            href: "/crm/mail/audit-logs",
+            icon: "file-text",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+        ],
+      },
+      {
+        label: "Leads & APIs",
+        href: "/crm/leads",
+        icon: "user-check",
+        permission: "crm:emails:read",
+        children: [
+          { label: "All Leads", href: "/crm/leads", icon: "user-check", permission: "crm:emails:read" },
+          { label: "Role Dashboard", href: "/crm/role-dashboard", icon: "layout-dashboard", permission: "crm:dashboard:read" },
+          { label: "API Integrations", href: "/crm/leads/integrations", icon: "share-2", roles: ["SUPER_ADMIN", "ADMIN"] },
+          { label: "Submission Logs", href: "/crm/leads/logs", icon: "activity", roles: ["SUPER_ADMIN", "ADMIN"] },
+          { label: "Reports", href: "/crm/reports", icon: "file-text", roles: ["SUPER_ADMIN", "ADMIN", "TEAM_LEADER"] },
+          { label: "Notifications", href: "/crm/notifications", icon: "activity", permission: "crm:emails:read" },
+        ],
+      },
+      {
+        label: "CRM Settings",
+        href: "/crm/settings/statuses",
+        icon: "shield",
+        roles: ["SUPER_ADMIN", "ADMIN"],
+        children: [
+          { label: "Database Management", href: "/crm/settings/database", icon: "server", roles: ["SUPER_ADMIN"] },
+          { label: "Status Management", href: "/crm/settings/statuses", icon: "shield", roles: ["SUPER_ADMIN", "ADMIN"] },
+          { label: "Feature Assignment", href: "/crm/settings/permissions", icon: "user-plus", roles: ["SUPER_ADMIN", "ADMIN"] },
+          { label: "Automations", href: "/crm/settings/automations", icon: "activity", roles: ["SUPER_ADMIN", "ADMIN"] },
         ],
       },
     ],

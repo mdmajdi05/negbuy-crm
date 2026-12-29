@@ -32,4 +32,40 @@ export const env = {
   imapPort: Number(process.env.IMAP_PORT ?? 993),
   appPassword: process.env.APP_PASSWORD ?? "",
   redisUrl: process.env.REDIS_URL ?? "",
+  mailApiBaseUrl: (process.env.MAIL_API_BASE_URL ?? "").trim(),
+  mailApiToken: (process.env.MAIL_API_TOKEN ?? "").trim(),
+  mailCrmIdentitySecret: (process.env.MAIL_CRM_IDENTITY_SECRET ?? "").trim(),
+  mailAllowInsecureHttp: process.env.MAIL_ALLOW_INSECURE_HTTP === "true",
+  mailApiBodyLimit: (process.env.MAIL_API_BODY_LIMIT ?? "40mb").trim(),
+  crmConfigEncryptionKey: (process.env.CRM_CONFIG_ENCRYPTION_KEY ?? "").trim(),
+  publicCrmBaseUrl: (process.env.PUBLIC_CRM_BASE_URL ?? "").trim(),
 };
+
+/**
+ * Validates critical environment variables in production so the backend fails fast
+ * instead of silently running with insecure defaults or partial mail integration config.
+ */
+export function validateProductionEnv(): void {
+  if (!env.isProd) return;
+  const errors: string[] = [];
+  if (!process.env.MONGODB_URI?.trim()) {
+    errors.push("MONGODB_URI is required in production.");
+  }
+  if (env.crmConfigEncryptionKey.length < 32) {
+    errors.push("CRM_CONFIG_ENCRYPTION_KEY (min 32 random chars) is required in production.");
+  }
+  if (env.mailApiBaseUrl) {
+    if (!env.mailApiBaseUrl.startsWith("https://")) {
+      errors.push("MAIL_API_BASE_URL must use https:// in production.");
+    }
+    if (env.mailApiToken.length < 32) {
+      errors.push("MAIL_API_TOKEN (min 32 chars) must be set when MAIL_API_BASE_URL is configured.");
+    }
+    if (env.mailCrmIdentitySecret.length < 32) {
+      errors.push("MAIL_CRM_IDENTITY_SECRET (min 32 chars) must be set when MAIL_API_BASE_URL is configured.");
+    }
+  }
+  if (errors.length > 0) {
+    throw new Error(`[ENV] Production configuration invalid:\n - ${errors.join("\n - ")}`);
+  }
+}

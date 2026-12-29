@@ -1,14 +1,17 @@
 "use client";
 
 import {
+  Activity,
   Award,
   Briefcase,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   Folder,
   Globe,
+  Inbox,
   LayoutDashboard,
   LayoutGrid,
   Mail,
@@ -16,6 +19,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Server,
   Share2,
   Shield,
   UserCheck,
@@ -72,6 +76,14 @@ function NavIcon({ icon }: { icon: ModuleNavItem["icon"] }) {
       return <UserCheck {...props} />;
     case "user-plus":
       return <UserPlus {...props} />;
+    case "activity":
+      return <Activity {...props} />;
+    case "inbox":
+      return <Inbox {...props} />;
+    case "clock":
+      return <Clock {...props} />;
+    case "server":
+      return <Server {...props} />;
   }
 }
 
@@ -113,6 +125,10 @@ function SidebarContent({ me, collapsed = false }: { me?: Me; collapsed?: boolea
 
     if (targetPath === "/crm/emails" && searchParams.get("category") === "LEAD") {
       return false;
+    }
+
+    if (targetPath === "/crm/mail") {
+      return pathname === "/crm/mail";
     }
 
     if (targetPath === "/cms/websites") {

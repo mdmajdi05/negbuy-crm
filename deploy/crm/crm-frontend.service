@@ -1,0 +1,23 @@
+[Unit]
+Description=ERP/CRM Next.js Frontend
+After=network-online.target crm-backend.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Group=__SERVICE_USER__
+WorkingDirectory=__APP_DIR__/frontend
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=API_INTERNAL_URL=http://127.0.0.1:4000
+ExecStart=/usr/bin/env pnpm run start
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
