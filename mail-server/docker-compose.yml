@@ -1,0 +1,42 @@
+# Standalone Mail Server Compose (deploy on mail.negbuy.tech VPS)
+# Run inside mail-server/:
+#   cd mail-server && docker compose up -d --build
+#
+# Uses network_mode: host on Linux so this container reaches host-installed:
+#   - Postfix outbound relay on 127.0.0.1:25
+#   - Rspamd milter check on 127.0.0.1:11332
+#   - Local PostgreSQL on 127.0.0.1:5432
+# and serves API (127.0.0.1:3000) & LMTP (127.0.0.1:2424) strictly on loopback
+# for Nginx HTTPS reverse proxy and Postfix inbound delivery.
+#
+# NOTE: If you run in bridge mode (e.g. Docker Desktop or separate containers),
+# remove network_mode: host, set API_HOST=0.0.0.0, LMTP_HOST=0.0.0.0, and map ports explicitly.
+# NOTE: Automatic root-owned DKIM generation via DOMAIN_PROVISIONER (sudo script)
+# requires bare-metal systemd deployment (deploy/deploy.sh) or manual host-side provisioning.
+
+services:
+  mail-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: negbuy-mail-server:latest
+    container_name: negbuy-mail-api
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - ./.env
+    environment:
+      NODE_ENV: production
+      API_HOST: "127.0.0.1"
+      API_PORT: "3000"
+      LMTP_HOST: "127.0.0.1"
+      LMTP_PORT: "2424"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

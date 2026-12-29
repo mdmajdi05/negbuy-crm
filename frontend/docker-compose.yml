@@ -1,0 +1,36 @@
+# Standalone CRM Frontend Compose
+# IMPORTANT: API_INTERNAL_URL is baked into Next.js rewrites at BUILD time.
+# Run with your production backend URL:
+#   API_INTERNAL_URL=https://api.crm.negbuy.tech \
+#   NEXT_PUBLIC_APP_NAME=ERP \
+#   docker compose -f frontend/docker-compose.yml up -d --build
+
+services:
+  crm-frontend:
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+      args:
+        API_INTERNAL_URL: ${API_INTERNAL_URL:-http://host.docker.internal:4000}
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-ERP}
+    image: negbuy-crm-frontend:latest
+    container_name: negbuy-crm-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOSTNAME: "0.0.0.0"
+      PORT: "3000"
+    ports:
+      # Bind to localhost behind Nginx/reverse proxy
+      - "127.0.0.1:3000:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

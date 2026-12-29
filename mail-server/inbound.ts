@@ -128,7 +128,7 @@ export function startLmtp() {
     },
   });
   server.on("error", (e) => console.error("LMTP error", e));
-  server.listen(config.LMTP_PORT, "127.0.0.1", () =>
-    console.log(`LMTP listening on 127.0.0.1:${config.LMTP_PORT}`)
+  server.listen(config.LMTP_PORT, config.LMTP_HOST, () =>
+    console.log(`LMTP listening on ${config.LMTP_HOST}:${config.LMTP_PORT}`)
   );
 }

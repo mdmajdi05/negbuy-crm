@@ -1,0 +1,43 @@
+# Git & VCS
+.git
+.gitignore
+
+# Dependencies & build outputs
+node_modules
+**/node_modules
+.next
+**/.next
+out
+dist
+**/dist
+coverage
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# Secrets & local env (NEVER bake into image layers)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Separate deployable apps & archives (excluded from CRM build contexts)
+mail-server
+deploy
+scripts
+*.zip
+*.tar.gz
+*.log
+**/*.log
+
+# Tests, linting & docs
+frontend/e2e
+frontend/playwright-report
+frontend/test-results
+frontend/vitest.config.ts
+frontend/playwright.config.ts
+frontend/src/**/__tests__
+biome.json
+README.md
+frontend/AGENTS.md
+.npm-cache
+.pnpm-store

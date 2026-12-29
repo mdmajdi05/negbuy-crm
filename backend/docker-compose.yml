@@ -1,0 +1,51 @@
+# Standalone CRM Backend Compose
+# Run from repo root OR inside backend/:
+#   docker compose -f backend/docker-compose.yml up -d --build
+# Optional Redis queue (BullMQ):
+#   docker compose -f backend/docker-compose.yml --profile with-redis up -d --build
+
+services:
+  crm-backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: negbuy-crm-backend:latest
+    container_name: negbuy-crm-backend
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+    ports:
+      # Bind to localhost behind Nginx/reverse proxy (avoid exposing port 4000 publicly)
+      - "127.0.0.1:4000:4000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Optional: enable only if REDIS_URL=redis://redis:6379 is set in backend/.env
+  redis:
+    profiles: ["with-redis"]
+    image: redis:7-alpine
+    container_name: negbuy-crm-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - crm_redis_data:/data
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  crm_redis_data:
