@@ -14,7 +14,7 @@ services:
       API_PORT: "3000"
       LMTP_HOST: "0.0.0.0"
       LMTP_PORT: "2424"
-      SMTP_RELAY_HOST: "mail-postfix"
+      SMTP_RELAY_HOST: "mail-postfix-internal"
       SMTP_RELAY_PORT: "25"
       RSPAMD_MILTER_HOST: "mail-rspamd"
       RSPAMD_MILTER_PORT: "11332"

@@ -13,8 +13,10 @@ services:
     volumes:
       - /opt/docker/services/nginx/certs/live/mail.negbuy.tech:/etc/letsencrypt/live/mail.negbuy.tech:ro
     networks:
-      - mail-internal
-      - frontend
+      mail-internal:
+        aliases:
+          - mail-postfix-internal
+      frontend:
     security_opt:
       - no-new-privileges:true
     logging:
