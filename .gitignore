@@ -7,3 +7,9 @@ test-results/
 .env.local
 .env.*.local
 *.tsbuildinfo
+
+# Deployment archives
+*.zip
+
+# Deployment archives
+*.zip
