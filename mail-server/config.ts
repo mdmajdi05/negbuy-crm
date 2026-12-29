@@ -14,6 +14,8 @@ const schema = z.object({
   LMTP_PORT: z.coerce.number().default(2424),
   SMTP_RELAY_HOST: z.string().default("127.0.0.1"),
   SMTP_RELAY_PORT: z.coerce.number().default(25),
+  RSPAMD_MILTER_HOST: z.string().default("127.0.0.1"),
+  RSPAMD_MILTER_PORT: z.coerce.number().default(11332),
   MAX_MESSAGE_MB: z.coerce.number().default(25),
   MAIL_HOSTNAME: z.string().optional(),
   MAIL_PUBLIC_IPV4: z.string().optional(),

@@ -224,9 +224,9 @@ export async function startApi() {
     catch { checks.postgres = { status: "failed" }; }
     try { await checkS3(); checks.s3 = { status: "healthy" }; }
     catch { checks.s3 = { status: "failed" }; }
-    checks.postfix_smtp = { status: await tcpCheck("127.0.0.1", config.SMTP_RELAY_PORT) ? "healthy" : "failed" };
-    checks.lmtp = { status: await tcpCheck("127.0.0.1", config.LMTP_PORT) ? "healthy" : "failed" };
-    checks.rspamd_milter = { status: await tcpCheck("127.0.0.1", 11332) ? "healthy" : "failed" };
+    checks.postfix_smtp = { status: await tcpCheck(config.SMTP_RELAY_HOST, config.SMTP_RELAY_PORT) ? "healthy" : "failed" };
+    checks.lmtp = { status: await tcpCheck(config.LMTP_HOST, config.LMTP_PORT) ? "healthy" : "failed" };
+    checks.rspamd_milter = { status: await tcpCheck(config.RSPAMD_MILTER_HOST, config.RSPAMD_MILTER_PORT) ? "healthy" : "failed" };
     checks.ses_relay = { status: "not_directly_checked", detail: "Outbound uses local Postfix; verify Postfix relayhost and SES identity with an external delivery test." };
     checks.dkim_provisioner = { status: config.DOMAIN_PROVISIONER ? "configured" : "not_configured", detail: config.DOMAIN_PROVISIONER ? "Helper path configured (not executed in health probe)." : "DOMAIN_PROVISIONER not set." };
     checks.ses_sns_webhook = { status: config.SES_SNS_TOPIC_ARN ? "configured" : "not_configured", detail: config.SES_SNS_TOPIC_ARN ? "SES_SNS_TOPIC_ARN configured." : "SES_SNS_TOPIC_ARN not set; delivery/bounce events will not update messages." };
