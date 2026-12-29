@@ -37,7 +37,7 @@ COPY --from=deps /app/frontend/node_modules ./frontend/node_modules
 COPY package.json pnpm-workspace.yaml .npmrc ./
 COPY frontend ./frontend
 
-# Place build args AFTER COPY so switching staging/prod URL keeps COPY layer cached
+# Place build args AFTER COPY so updating the backend URL keeps COPY and deps layers cached
 # NOTE: Next.js rewrites() evaluates API_INTERNAL_URL at build time.
 ARG API_INTERNAL_URL=http://localhost:4000
 ARG NEXT_PUBLIC_APP_NAME=ERP
@@ -47,7 +47,7 @@ ENV NEXT_PUBLIC_APP_NAME=$NEXT_PUBLIC_APP_NAME
 RUN --mount=type=cache,id=next-build-cache,target=/app/frontend/.next/cache \
     cd frontend && ./node_modules/.bin/next build
 
-# ── Stage 4: Minimal production/staging runner (no node_modules bloat) ────────
+# ── Stage 4: Minimal production runner (no node_modules bloat) ────────────────
 FROM node:24-alpine AS runner
 WORKDIR /app
 
