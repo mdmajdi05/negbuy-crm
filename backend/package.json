@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch --experimental-strip-types src/server.ts",
     "start": "node --experimental-strip-types src/server.ts",
+    "bootstrap:admin": "node --experimental-strip-types src/scripts/bootstrapAdmin.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

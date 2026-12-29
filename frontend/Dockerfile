@@ -39,7 +39,7 @@ COPY frontend ./frontend
 
 # Place build args AFTER COPY so updating the backend URL keeps COPY and deps layers cached
 # NOTE: Next.js rewrites() evaluates API_INTERNAL_URL at build time.
-ARG API_INTERNAL_URL=http://localhost:4000
+ARG API_INTERNAL_URL=http://negbuy-crm-backend:4000
 ARG NEXT_PUBLIC_APP_NAME=ERP
 ENV API_INTERNAL_URL=$API_INTERNAL_URL
 ENV NEXT_PUBLIC_APP_NAME=$NEXT_PUBLIC_APP_NAME

@@ -1,134 +1,154 @@
-# Production Docker Deployment Guide — Separate Apps & Fast Incremental Caching
+# Production Docker Deployment Guide — Ubuntu 24.04 VPS
 
-Each application has one optimized production `Dockerfile`, `.dockerignore`, and standalone `docker-compose.yml` so you can deploy and rebuild each app independently without affecting the others.
+Production-only Docker setup designed to coexist safely with existing websites, databases, and your existing **Docker Nginx** on external Docker network `frontend`.
 
-| Application | Dockerfile | Compose File | Build Context | Container Name | Loopback Binding |
-| --- | --- | --- | --- | --- | --- |
-| CRM Backend | `backend/Dockerfile` | `backend/docker-compose.yml` | Repo root (`.`) | `negbuy-crm-backend` | `127.0.0.1:4000` |
-| CRM Frontend | `frontend/Dockerfile` | `frontend/docker-compose.yml` | Repo root (`.`) | `negbuy-crm-frontend` | `127.0.0.1:3000` |
-| Mail Server | `mail-server/Dockerfile` | `mail-server/docker-compose.yml` | `./mail-server` | `negbuy-mail-api` | `127.0.0.1:3000` (API), `127.0.0.1:2424` (LMTP, `network_mode: host`) |
+## Network & Service Topology
 
-> **Port Note:** If CRM and Mail Server run on **separate servers** (the recommended setup: `crm.negbuy.tech` vs `mail.negbuy.tech`), there is zero port conflict. If you ever run CRM Frontend and Mail Server on the **same** Linux host, override `API_PORT` in `mail-server/.env` and `mail-server/docker-compose.yml` so both do not bind `127.0.0.1:3000`.
+| Service | Container Name | Networks | Exposed Ports | Publicly Published? |
+| --- | --- | --- | --- | --- |
+| Dedicated MongoDB 8 | `crm-mongodb` | `crm-internal` (`internal: true`) | `27017` (internal) | **NO** |
+| CRM Backend | `negbuy-crm-backend` | `crm-internal`, `frontend` (external) | `4000` (internal) | **NO** |
+| CRM Frontend | `negbuy-crm-frontend` | `frontend` (external) | `3000` (internal) | **NO** (routed via existing Docker Nginx) |
+| Mail Server (separate VPS) | `negbuy-mail-api` | `host` (Linux VPS) | `3000`, `2424` (loopback) | **NO** (routed via Nginx HTTPS) |
 
----
-
-## How Dependency Caching & Fast Incremental Rebuilds Work
-
-BuildKit is enabled by default in Docker 23+ (on older versions, prefix commands with `DOCKER_BUILDKIT=1`).
-
-- **CRM Backend (`backend/Dockerfile`):**
-  - Stage `deps` copies only workspace manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `backend/package.json`, `frontend/package.json`) and runs `pnpm install --store-dir /pnpm/store --frozen-lockfile --prod --filter backend...` with BuildKit cache mount `id=pnpm-crm-backend`.
-  - Normal edits under `backend/src/` hit the cached `deps` layer and skip `pnpm install` completely.
-  - Dependency changes download only the delta from the cached pnpm store.
-- **CRM Frontend (`frontend/Dockerfile`):**
-  - Stage `deps` runs `pnpm install --store-dir /pnpm/store --frozen-lockfile --filter frontend...` with BuildKit cache mount `id=pnpm-crm-frontend`.
-  - Stage `builder` reuses `/app/frontend/.next/cache` via BuildKit cache mount `id=next-build-cache` so Next.js only recompiles changed routes.
-  - `API_INTERNAL_URL` and `NEXT_PUBLIC_APP_NAME` `ARG`s are declared **after** `COPY frontend ./frontend` so changing them keeps both `deps` and `COPY` cached.
-- **Mail Server (`mail-server/Dockerfile`):**
-  - Stages `deps` (`npm ci`) and `prod-deps` (`npm ci --omit=dev`) copy only `package.json` and `package-lock.json` and share BuildKit cache mount `id=npm-mail-server`.
-  - Normal edits to `*.ts` skip both `npm ci` stages completely; only `tsc -p tsconfig.json` and the final `dist/` copy run.
+> **Isolation guarantee:** Existing production websites, Docker Nginx, and existing database containers are never modified or restarted by these Compose files.
 
 ---
 
-## Secret & Build Context Safety
+## Multi-Stage BuildKit Dependency Caching
 
-- Root `.dockerignore` excludes `.env`, `.env.*`, `node_modules`, `.next`, `dist`, `mail-server`, `deploy`, `scripts`, `*.zip`, tests, and docs from CRM image build contexts.
-- `backend/.dockerignore`, `frontend/.dockerignore`, and `mail-server/.dockerignore` enforce matching exclusions at each app root.
-- Runtime secrets are injected strictly via `env_file` (`backend/.env` and `mail-server/.env`) — never baked into image layers.
-- Frontend receives no backend secrets or `env_file`.
-- All containers run as non-root users (`node` or `nextjs`) with `no-new-privileges:true` and `cap_drop: [ALL]`.
-- Internal ports bind strictly to `127.0.0.1` behind Nginx HTTPS reverse proxy.
+BuildKit is enabled by default in Docker 23+ (or prefix with `DOCKER_BUILDKIT=1`):
+- **Backend (`backend/Dockerfile`):** `pnpm install --store-dir /pnpm/store --frozen-lockfile --prod --filter backend...` runs in cached stage `deps` (`id=pnpm-crm-backend`). Editing `backend/src/` skips install completely.
+- **Frontend (`frontend/Dockerfile`):** `pnpm install --store-dir /pnpm/store --frozen-lockfile --filter frontend...` (`id=pnpm-crm-frontend`) + `/app/frontend/.next/cache` mount (`id=next-build-cache`) keep deps cached and speed up incremental Next.js builds. Build `ARG`s sit after `COPY frontend ./frontend`.
+- **Mail Server (`mail-server/Dockerfile`):** `npm ci` and `npm ci --omit=dev` share cache mount `id=npm-mail-server`. Editing `*.ts` skips both `npm ci` stages completely.
 
 ---
 
-## First-Time Production Setup
+## 1. Initial Production Deployment (Ubuntu 24.04 VPS)
 
-### 1. CRM Backend
+Verify the existing external Docker network `frontend` exists (do **not** overwrite it):
+```bash
+docker network inspect frontend >/dev/null && echo "OK: frontend network exists"
+```
+
+### A. Prepare `backend/.env` (never commit real secrets)
 ```bash
 cp backend/.env.example backend/.env
-# Fill real MONGODB_URI, CRM_CONFIG_ENCRYPTION_KEY (min 32 chars), PUBLIC_CRM_BASE_URL, MAIL_API_*
+# Generate strong random secrets:
+openssl rand -hex 32   # CRM_CONFIG_ENCRYPTION_KEY
+openssl rand -hex 32   # MAIL_API_TOKEN (must match mail-server/.env API_TOKEN)
+openssl rand -hex 32   # MAIL_CRM_IDENTITY_SECRET (must match mail-server/.env CRM_IDENTITY_SECRET)
+chmod 600 backend/.env
+```
+Edit `backend/.env` and fill in `CRM_CONFIG_ENCRYPTION_KEY`, `PUBLIC_CRM_BASE_URL`, and `MAIL_API_*` (if Mail Server is deployed). Keep `MONGODB_URI=mongodb://crm-mongodb:27017/erp_crm`.
+
+### B. Start Dedicated MongoDB 8 + CRM Backend
+```bash
 docker compose -f backend/docker-compose.yml up -d --build
-# Optional Redis queue (set REDIS_URL=redis://redis:6379 in backend/.env):
-# docker compose -f backend/docker-compose.yml --profile with-redis up -d --build
-curl -fsS http://127.0.0.1:4000/health
+# Verify health internally (backend port 4000 is NOT published to the host):
+docker compose -f backend/docker-compose.yml ps
+docker compose -f backend/docker-compose.yml exec crm-backend \
+  node -e "fetch('http://127.0.0.1:4000/health').then(r=>r.text()).then(console.log)"
 ```
 
-### 2. CRM Frontend
-> **Build-time variable:** Next.js `rewrites()` evaluates `API_INTERNAL_URL` during `next build`. Rebuild the frontend container whenever the backend URL changes.
+### C. One-Time Secure Super Admin Bootstrap (No Default Credentials)
+Automatic seeding on startup is **disabled**. Run once after MongoDB is healthy:
 ```bash
-API_INTERNAL_URL=https://api.crm.negbuy.tech \
-NEXT_PUBLIC_APP_NAME=ERP \
+docker compose -f backend/docker-compose.yml exec \
+  -e SUPER_ADMIN_EMAIL="you@negbuy.tech" \
+  -e SUPER_ADMIN_PASSWORD="<strong-12+-char-password>" \
+  -e SUPER_ADMIN_NAME="Super Admin" \
+  crm-backend node --experimental-strip-types src/scripts/bootstrapAdmin.ts
+```
+*(Refuses weak/placeholder passwords and refuses to overwrite an existing user unless `--force` is explicitly appended.)*
+
+### D. Build & Start CRM Frontend
+`API_INTERNAL_URL` defaults to `http://negbuy-crm-backend:4000` (baked at build time for Next.js `/api/*` rewrites):
+```bash
 docker compose -f frontend/docker-compose.yml up -d --build
-curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/login
+docker compose -f frontend/docker-compose.yml ps
+docker compose -f frontend/docker-compose.yml exec crm-frontend \
+  node -e "fetch('http://127.0.0.1:3000/login').then(r=>console.log(r.status))"
 ```
 
-### 3. Standalone Mail Server (`mail.negbuy.tech` VPS)
+### E. Add Server Block in Your Existing Docker Nginx
+Add a new site config (do not remove existing site configs) proxying your CRM domain to `http://negbuy-crm-frontend:3000`:
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name crm.negbuy.tech;
+
+    # Use your existing TLS cert paths managed on this VPS
+    ssl_certificate     /etc/letsencrypt/live/crm.negbuy.tech/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/crm.negbuy.tech/privkey.pem;
+
+    # Match backend limits (40m strictly for Mail Server attachment proxy, 10m elsewhere)
+    client_max_body_size 10m;
+    location /api/v1/mail/ {
+        client_max_body_size 40m;
+        proxy_pass http://negbuy-crm-frontend:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        proxy_pass http://negbuy-crm-frontend:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+Validate and reload Nginx safely:
 ```bash
-cd mail-server
-cp .env.example .env
-# Fill real DATABASE_URL (separate from CRM PG!), S3_*, API_TOKEN, CRM_IDENTITY_SECRET, MAIL_PUBLIC_IPV4, SNS ARN
-
-# Apply SQL first (once on initial DB setup):
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql
-
-docker compose -f docker-compose.yml up -d --build
-curl -fsS http://127.0.0.1:3000/healthz
+docker exec <your-nginx-container> nginx -t && docker exec <your-nginx-container> nginx -s reload
 ```
 
 ---
 
-## Git Pull Deployment Workflow (Rebuild Only What Changed)
+## 2. Git Pull Rebuild Workflow (Rebuild Only What Changed)
 
-Always pull latest code first on the relevant server:
 ```bash
 git pull origin main
-```
 
-### Backend-Only Rebuild (skips `pnpm install` if lockfile/package.json unchanged)
-```bash
+# Backend-only rebuild (skips pnpm install unless manifest/lockfile changed)
 docker compose -f backend/docker-compose.yml up -d --build
-curl -fsS http://127.0.0.1:4000/health
-```
 
-### Frontend-Only Rebuild (skips `pnpm install` and reuses `.next/cache`)
-```bash
-API_INTERNAL_URL=https://api.crm.negbuy.tech \
-NEXT_PUBLIC_APP_NAME=ERP \
+# Frontend-only rebuild (skips pnpm install & reuses .next/cache)
 docker compose -f frontend/docker-compose.yml up -d --build
-curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/login
-```
 
-### Mail Server-Only Rebuild (skips `npm ci` if package*.json unchanged)
-```bash
-cd mail-server
-docker compose -f docker-compose.yml up -d --build
-curl -fsS http://127.0.0.1:3000/healthz
-```
-
-### Full Rebuild (when multiple apps or base images/dependencies changed)
-Run only the apps hosted on that server:
-```bash
-# CRM server:
-docker compose -f backend/docker-compose.yml up -d --build
-API_INTERNAL_URL=https://api.crm.negbuy.tech NEXT_PUBLIC_APP_NAME=ERP \
-  docker compose -f frontend/docker-compose.yml up -d --build
-
-# Mail Server VPS:
-docker compose -f mail-server/docker-compose.yml up -d --build
-```
-
-### Force Clean Rebuild (rare — e.g., corrupted cache or base Node security update)
-```bash
-docker compose -f backend/docker-compose.yml build --no-cache && docker compose -f backend/docker-compose.yml up -d
-docker compose -f frontend/docker-compose.yml build --no-cache && docker compose -f frontend/docker-compose.yml up -d
-docker compose -f mail-server/docker-compose.yml build --no-cache && docker compose -f mail-server/docker-compose.yml up -d
+# Mail Server-only rebuild (on mail.negbuy.tech VPS)
+cd mail-server && docker compose -f docker-compose.yml up -d --build
 ```
 
 ---
 
-## Mail Server Operational Notes
-- **`network_mode: host` (Linux VPS):** Reaches host-installed **Postfix** (`127.0.0.1:25`), **Rspamd** (`127.0.0.1:11332`), and **PostgreSQL** (`127.0.0.1:5432`) while keeping API and LMTP strictly on loopback.
-- **Bridge mode:** Remove `network_mode: host`, set `API_HOST=0.0.0.0` and `LMTP_HOST=0.0.0.0`, point `SMTP_RELAY_HOST` / `DATABASE_URL` to reachable addresses, and map ports explicitly.
-- **DKIM Provisioning:** `DOMAIN_PROVISIONER` (host `sudo` script writing `/var/lib/rspamd/dkim`) cannot run host `sudo` inside an unprivileged container. Run `scripts/provision-domain.sh` on the host, or use bare-metal `mail-server/deploy/deploy.sh` (`systemd`).
-- **HTTPS:** Keep Nginx + Certbot on the host terminating TLS for `crm.negbuy.tech`, `api.crm.negbuy.tech`, and `mail.negbuy.tech`.
+## 3. Standalone Mail Server (`mail.negbuy.tech` VPS)
+```bash
+cd mail-server
+cp .env.example .env && chmod 600 .env
+# Apply SQL once on initial DB setup (separate DB from CRM PostgreSQL!):
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql
+docker compose -f docker-compose.yml up -d --build
+curl -fsS http://127.0.0.1:3000/healthz
+```
+
+---
+
+## 4. Database Architecture Note (MongoDB Primary + Optional PostgreSQL)
+- **MongoDB (`crm-mongodb:27017/erp_crm`)** is the required primary control-plane database (`users`, `auth`, `roles`, `sessions`, `emails`, `contacts`, `products`, `quotations`, audit logs, module mappings).
+- **PostgreSQL** is optional and module-specific: administrators can configure an encrypted PostgreSQL connection and migrate/switch **`leads`** and **`tasks`** between MongoDB and PostgreSQL via **Settings → Database Management**.
+- Switching `users`/`auth`/`emails`/`contacts`/`products`/`quotations` to PostgreSQL is currently locked in `backend/src/database/moduleRegistry.ts` because their Mongoose schemas/repositories do not yet have PostgreSQL equivalents.
+
+## 5. MongoDB Backup Command
+```bash
+docker exec crm-mongodb mongodump --db erp_crm --archive --gzip > "crm-mongodb-$(date +%F-%H%M).archive.gz"
+```
