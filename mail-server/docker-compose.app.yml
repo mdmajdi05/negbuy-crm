@@ -1,0 +1,43 @@
+services:
+  mail-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: negbuy-mail-server:latest
+    container_name: negbuy-mail-api
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      NODE_ENV: production
+      API_HOST: "0.0.0.0"
+      API_PORT: "3000"
+      LMTP_HOST: "0.0.0.0"
+      LMTP_PORT: "2424"
+      SMTP_RELAY_HOST: "mail-postfix"
+      SMTP_RELAY_PORT: "25"
+      RSPAMD_MILTER_HOST: "mail-rspamd"
+      RSPAMD_MILTER_PORT: "11332"
+    expose:
+      - "3000"
+      - "2424"
+    networks:
+      - mail-internal
+      - frontend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  mail-internal:
+    external: true
+    name: negbuy-mail-internal
+  frontend:
+    external: true
+    name: frontend

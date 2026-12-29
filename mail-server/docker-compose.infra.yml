@@ -1,0 +1,113 @@
+services:
+  mail-postgres:
+    image: postgres:17-bookworm
+    container_name: negbuy-mail-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mailadmin
+      POSTGRES_PASSWORD: ${MAIL_DB_ADMIN_PASSWORD:?required}
+      POSTGRES_DB: mailserver
+      MAIL_DB_PASSWORD: ${MAIL_DB_PASSWORD:?required}
+      POSTFIX_DB_PASSWORD: ${POSTFIX_DB_PASSWORD:?required}
+    volumes:
+      - mail_postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - mail-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mailadmin -d mailserver"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  mail-redis:
+    image: redis:7-alpine
+    container_name: negbuy-mail-redis
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${MAIL_REDIS_PASSWORD}\""]
+    environment:
+      MAIL_REDIS_PASSWORD: ${MAIL_REDIS_PASSWORD:?required}
+    volumes:
+      - mail_redis_data:/data
+    networks:
+      - mail-internal
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${MAIL_REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  mail-minio:
+    image: rustfs/rustfs:latest
+    container_name: negbuy-mail-storage
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${MINIO_ROOT_USER:?required}
+      RUSTFS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?required}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+    volumes:
+      - mail_minio_data:/data
+    networks:
+      - mail-internal
+    healthcheck:
+      test: ["CMD", "sh", "-c", "curl -fsS http://127.0.0.1:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  mail-storage-init:
+    image: public.ecr.aws/aws-cli/aws-cli:latest
+    container_name: negbuy-mail-storage-init
+    restart: "no"
+    depends_on:
+      mail-minio:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?required}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?required}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        aws --endpoint-url http://mail-minio:9000 s3api create-bucket --bucket negbuy-mail
+    networks:
+      - mail-internal
+
+networks:
+  mail-internal:
+    name: negbuy-mail-internal
+    internal: true
+
+volumes:
+  mail_postgres_data:
+    name: negbuy_mail_postgres_data
+  mail_redis_data:
+    name: negbuy_mail_redis_data
+  mail_minio_data:
+    name: negbuy_mail_minio_data

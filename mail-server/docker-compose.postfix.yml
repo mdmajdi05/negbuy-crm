@@ -1,0 +1,32 @@
+services:
+  mail-postfix:
+    build:
+      context: ./postfix
+      dockerfile: Dockerfile
+    image: negbuy-mail-postfix:latest
+    container_name: negbuy-mail-postfix
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    ports:
+      - "25:25"
+    volumes:
+      - /opt/docker/services/nginx/certs/live/mail.negbuy.tech:/etc/letsencrypt/live/mail.negbuy.tech:ro
+    networks:
+      - mail-internal
+      - frontend
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  mail-internal:
+    external: true
+    name: negbuy-mail-internal
+  frontend:
+    external: true
+    name: frontend

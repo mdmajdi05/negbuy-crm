@@ -13,3 +13,8 @@ test-results/
 
 # Deployment archives
 *.zip
+
+# Mail server secrets and runtime configuration
+.env
+.env.*
+!.env.example

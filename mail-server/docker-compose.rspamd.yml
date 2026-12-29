@@ -1,0 +1,34 @@
+services:
+  mail-rspamd:
+    image: rspamd/rspamd:latest
+    container_name: negbuy-mail-rspamd
+    restart: unless-stopped
+    volumes:
+      - ./docker/rspamd/local.d:/etc/rspamd/local.d:ro
+      - rspamd_dkim_data:/var/lib/rspamd/dkim
+    networks:
+      mail-internal:
+        aliases:
+          - mail-rspamd
+      frontend:
+
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  frontend:
+    external: true
+    name: frontend
+  mail-internal:
+    external: true
+    name: negbuy-mail-internal
+
+volumes:
+  rspamd_dkim_data:
+    name: negbuy_mail_rspamd_dkim_data
+    external: true
