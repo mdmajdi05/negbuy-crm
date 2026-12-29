@@ -127,10 +127,12 @@ function UnifiedMailContent() {
     refetch,
   } = useGetMailMessagesQuery(queryParams);
 
-  const { data: detail, isFetching: loadingDetail } = useGetMailMessageDetailQuery(
-    selectedId ?? "",
-    { skip: !selectedId },
-  );
+  const {
+    data: detail,
+    isFetching: loadingDetail,
+    error: detailError,
+    refetch: refetchDetail,
+  } = useGetMailMessageDetailQuery(selectedId ?? "", { skip: !selectedId });
 
   const [updateMessage] = useUpdateMailMessageMutation();
   const [sendMail, { isLoading: sending }] = useSendMailMutation();
@@ -565,7 +567,26 @@ function UnifiedMailContent() {
               Loading message details…
             </div>
           )}
-          {selectedId && detail && !loadingDetail && (
+          {selectedId && detailError && !loadingDetail && (
+            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+              <AlertTriangle className="mb-3 h-9 w-9 text-amber-600" />
+              <p className="font-semibold text-slate-900">Could not load this email</p>
+              <p className="mt-1 max-w-md text-xs text-slate-600">
+                {(detailError as { message?: string })?.message ??
+                  "The Mail Server returned an error while loading the message body."}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-4"
+                onClick={() => refetchDetail()}
+              >
+                <RefreshCw className="h-4 w-4" />
+                Retry
+              </Button>
+            </div>
+          )}
+          {selectedId && detail && !loadingDetail && !detailError && (
             <div className="flex h-full flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -694,7 +715,7 @@ function UnifiedMailContent() {
                     {detail.attachments.map((att) => (
                       <a
                         key={att.id}
-                        href={att.downloadUrl}
+                        href={att.downloadUrl ?? undefined}
                         target="_blank"
                         rel="noreferrer"
                         className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 hover:bg-slate-100"

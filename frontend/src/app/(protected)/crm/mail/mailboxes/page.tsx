@@ -75,6 +75,12 @@ export default function MailMailboxesPage() {
 
   const mailboxes = mailboxesData?.mailboxes ?? [];
   const activeDomains = (domainsData?.domains ?? []).filter((d) => d.active);
+  const typedDomain = address.trim().includes("@")
+    ? (address.trim().toLowerCase().split("@")[1] ?? "")
+    : "";
+  const typedDomainActive = typedDomain
+    ? activeDomains.some((d) => d.domain.toLowerCase() === typedDomain)
+    : true;
 
   const handleCreate = async () => {
     if (!address.trim().includes("@")) {
@@ -310,6 +316,16 @@ export default function MailMailboxesPage() {
               placeholder="sales@evaflux.com"
               className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-mono"
             />
+            {typedDomain && !typedDomainActive && (
+              <p className="mt-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                Domain <strong className="font-mono">{typedDomain}</strong> is not active yet.
+                Verify DNS and activate it in{" "}
+                <Link href="/crm/mail/domains" className="underline font-semibold">
+                  Domains &amp; DNS
+                </Link>{" "}
+                before creating this mailbox.
+              </p>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">

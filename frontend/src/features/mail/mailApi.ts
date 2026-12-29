@@ -126,7 +126,7 @@ export interface MailAttachment {
   content_type: string | null;
   size_bytes: number | null;
   content_id: string | null;
-  downloadUrl: string;
+  downloadUrl: string | null;
 }
 
 export interface MailMessageDetail extends MailMessageListItem {
@@ -138,7 +138,7 @@ export interface MailMessageDetail extends MailMessageListItem {
   delivered_at?: string | null;
   bounced_at?: string | null;
   last_delivery_error?: string | null;
-  rawUrl?: string;
+  rawUrl?: string | null;
   attachments: MailAttachment[];
 }
 

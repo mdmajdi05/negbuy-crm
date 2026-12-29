@@ -478,12 +478,32 @@ export async function startApi() {
     actorFor(req);
     const body = z.object({ address: emailSchema, displayName: z.string().max(200).optional() }).parse(req.body);
     const address = body.address;
-    const { rows } = await pool.query(
-      `INSERT INTO mailboxes (domain_id,address,display_name)
-       SELECT id,$1,$2 FROM domains WHERE domain=split_part($1,'@',2) AND active AND status='active'
-       ON CONFLICT (address) DO NOTHING RETURNING id,address,display_name,active`, [address, body.displayName ?? null]
+    const domainPart = address.split("@")[1]?.toLowerCase() ?? "";
+
+    const domRes = await pool.query(
+      "SELECT id, domain, active, status FROM domains WHERE domain = $1::citext LIMIT 1",
+      [domainPart],
     );
-    if (!rows[0]) return reply.code(409).send({ error: "domain not found/inactive or mailbox already exists" });
+    const domainRow = domRes.rows[0];
+    if (!domainRow) {
+      return reply.code(404).send({ error: `Domain "${domainPart}" not found. Add it under Domains & DNS first.` });
+    }
+    if (!domainRow.active || domainRow.status !== "active") {
+      return reply.code(409).send({
+        error: `Domain "${domainPart}" is "${domainRow.status}" (not active). Verify DNS and activate the domain before creating mailboxes.`,
+      });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO mailboxes (domain_id, address, display_name)
+       VALUES ($1::uuid, $2::citext, $3::text)
+       ON CONFLICT (address) DO NOTHING
+       RETURNING id, domain_id, address, display_name, active`,
+      [domainRow.id, address, body.displayName ?? null],
+    );
+    if (!rows[0]) {
+      return reply.code(409).send({ error: `Mailbox "${address}" already exists.` });
+    }
     await audit(req, "mailbox.created", "mailbox", rows[0].id, { address });
     return reply.code(201).send(rows[0]);
   });
@@ -555,11 +575,18 @@ export async function startApi() {
     );
     if (!rows[0]) return reply.code(404).send({ error: "not found" });
     const msg = rows[0];
+    const rawS3Key = typeof msg.raw_s3_key === "string" && msg.raw_s3_key.length > 0 ? msg.raw_s3_key : null;
     const { rows: atts } = await pool.query("SELECT id,filename,content_type,size_bytes,content_id,s3_key FROM attachments WHERE message_id=$1", [id]);
-    const attachments = await Promise.all(atts.map(async ({ s3_key, ...a }) => ({ ...a, downloadUrl: await presign(s3_key, a.filename) })));
+    const attachments = await Promise.all(
+      atts.map(async ({ s3_key, ...a }) => ({
+        ...a,
+        downloadUrl: typeof s3_key === "string" && s3_key.length > 0 ? await presign(s3_key, a.filename) : null,
+      })),
+    );
     delete msg.search;
     delete msg.raw_s3_key;
-    return { ...msg, rawUrl: await presign(rows[0].raw_s3_key, `${id}.eml`), attachments };
+    const rawUrl = rawS3Key ? await presign(rawS3Key, `${id}.eml`) : null;
+    return { ...msg, rawUrl, attachments };
   });
 
   app.patch("/v1/messages/:id", async (req, reply) => {
