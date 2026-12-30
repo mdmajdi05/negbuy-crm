@@ -263,14 +263,17 @@ export async function saveMailSesSettings(req: AuthedRequest, res: Response, nex
       smtpUsername?: string;
       smtpPassword?: string;
     };
+    const awsRegion = typeof body.awsRegion === "string" ? body.awsRegion.trim() : "";
+    const smtpUsername = typeof body.smtpUsername === "string" ? body.smtpUsername.trim() : "";
+    const smtpPassword = typeof body.smtpPassword === "string" ? body.smtpPassword : "";
     const data = await mailApiFetch(
       "/v1/ses/settings",
       {
         method: "PUT",
         body: {
-          awsRegion: body.awsRegion,
-          ...(body.smtpUsername ? { smtpUsername: body.smtpUsername } : {}),
-          ...(body.smtpPassword ? { smtpPassword: body.smtpPassword } : {}),
+          awsRegion,
+          ...(smtpUsername ? { smtpUsername } : {}),
+          ...(smtpPassword ? { smtpPassword } : {}),
         },
       },
       getActor(req),
@@ -280,8 +283,8 @@ export async function saveMailSesSettings(req: AuthedRequest, res: Response, nex
       action: "mail.ses_settings_updated",
       targetType: "mail_ses_settings",
       details: {
-        awsRegion: body.awsRegion ?? null,
-        credentialsUpdated: Boolean(body.smtpUsername && body.smtpPassword),
+        awsRegion: awsRegion || null,
+        credentialsUpdated: Boolean(smtpUsername && smtpPassword),
       },
     });
     res.json({ data });

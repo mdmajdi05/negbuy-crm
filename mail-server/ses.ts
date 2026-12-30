@@ -210,15 +210,19 @@ export function setSesClientFactoryForTests(factory?: SesClientFactory) {
 }
 
 export function buildSesDkimRecords(domain: string, tokens: string[], dkimStatus: string): SesDkimRecord[] {
-  const cleanDomain = domain.trim().toLowerCase();
+  const cleanDomain = domain.trim().replace(/\.$/, "").toLowerCase();
   const status = dkimStatus === "verified" ? "found" : dkimStatus === "failed" ? "error" : "pending";
-  return tokens.slice(0, 3).map((token, idx) => ({
-    type: "CNAME",
-    host: `${token}._domainkey.${cleanDomain}`,
-    value: `${token}.dkim.amazonses.com`,
-    purpose: `SES DKIM ${idx + 1}`,
-    status,
-  }));
+  return tokens
+    .map((t) => t.trim().replace(/\.$/, ""))
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((token, idx) => ({
+      type: "CNAME",
+      host: `${token}._domainkey.${cleanDomain}`,
+      value: `${token}.dkim.amazonses.com`,
+      purpose: `SES DKIM ${idx + 1}`,
+      status,
+    }));
 }
 
 // ── Global SES Settings Storage (PostgreSQL) ─────────────────────────────────

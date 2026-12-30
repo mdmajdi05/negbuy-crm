@@ -14,6 +14,7 @@ import {
   disableDomainSes,
   getDomainSesStatus,
   getGlobalSesStatus,
+  isSesEncryptionKeyConfigured,
   saveGlobalSesConfig,
   setupDomainSesIdentity,
   validateAndEnableDomainSes,
@@ -193,8 +194,8 @@ async function inspectDnsRecord(
   }
 }
 
-export async function startApi() {
-  const app = Fastify({ logger: true, bodyLimit: 40 * 1024 * 1024, trustProxy: true });
+export function buildApiApp(opts?: { logger?: boolean }) {
+  const app = Fastify({ logger: opts?.logger ?? true, bodyLimit: 40 * 1024 * 1024, trustProxy: true });
   // Amazon SNS sends JSON payloads with Content-Type: text/plain; charset=UTF-8.
   app.addContentTypeParser("text/plain", { parseAs: "string" }, (_req, body, done) => {
     try {
@@ -236,7 +237,16 @@ export async function startApi() {
     checks.postfix_smtp = { status: await tcpCheck(config.SMTP_RELAY_HOST, config.SMTP_RELAY_PORT) ? "healthy" : "failed" };
     checks.lmtp = { status: await tcpCheck(config.LMTP_HOST, config.LMTP_PORT) ? "healthy" : "failed" };
     checks.rspamd_milter = { status: await tcpCheck(config.RSPAMD_MILTER_HOST, config.RSPAMD_MILTER_PORT) ? "healthy" : "failed" };
-    checks.ses_relay = { status: "not_directly_checked", detail: "Outbound uses local Postfix; verify Postfix relayhost and SES identity with an external delivery test." };
+    checks.ses_relay = {
+      status: "not_directly_checked",
+      detail: "Outbound routes per domain (POSTFIX default or optional SES); verify with an external delivery test.",
+    };
+    checks.ses_encryption_key = {
+      status: isSesEncryptionKeyConfigured() ? "configured" : "not_configured",
+      detail: isSesEncryptionKeyConfigured()
+        ? "MAIL_SES_ENCRYPTION_KEY is set for AES-256-GCM SES SMTP credentials."
+        : "Optional until enabling centralized Amazon SES credentials; Postfix routing works without it.",
+    };
     const dkimProvisionerConfigured = Boolean(
       config.DOMAIN_PROVISIONER_URL &&
       config.DOMAIN_PROVISIONER_TOKEN &&
@@ -326,7 +336,7 @@ export async function startApi() {
 
   app.get("/v1/domains/:id/readiness", async (req, reply) => {
     const { id } = z.object({ id: uuidSchema }).parse(req.params);
-    const { rows: domains } = await pool.query("SELECT id,domain,status,active,provisioning_status,provisioning_error,dns_verified_at FROM domains WHERE id=$1", [id]);
+    const { rows: domains } = await pool.query("SELECT id,domain,status,active,provisioning_status,provisioning_error,dns_verified_at,outbound_mode,ses_identity_status,ses_dkim_status FROM domains WHERE id=$1", [id]);
     if (!domains[0]) return reply.code(404).send({ error: "domain not found" });
     const { rows: dns } = await pool.query("SELECT count(*)::int AS required_count,count(*) FILTER (WHERE last_status='found')::int AS found_count FROM domain_dns_records WHERE domain_id=$1 AND required=true", [id]);
     const { rows: boxes } = await pool.query("SELECT count(*)::int AS mailbox_count FROM mailboxes WHERE domain_id=$1 AND active=true", [id]);
@@ -1078,5 +1088,10 @@ export async function startApi() {
     return { ok: true };
   });
 
+  return app;
+}
+
+export async function startApi() {
+  const app = buildApiApp({ logger: true });
   await app.listen({ port: config.API_PORT, host: config.API_HOST });
 }

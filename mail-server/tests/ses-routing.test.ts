@@ -7,6 +7,7 @@ import type { Transporter } from "nodemailer";
 process.env.DATABASE_URL = "postgres://test:test@127.0.0.1:5432/test";
 process.env.S3_BUCKET = "test-bucket";
 process.env.API_TOKEN = "t".repeat(40);
+process.env.CRM_IDENTITY_SECRET = "s".repeat(40);
 process.env.MAIL_SES_ENCRYPTION_KEY = randomBytes(32).toString("hex");
 process.env.NODE_ENV = "test";
 
@@ -197,6 +198,13 @@ function createInMemoryHarness() {
       const id = `msg-${insertedMessages.length + 1}`;
       insertedMessages.push({ id, params });
       return { rows: [{ id }], rowCount: 1 };
+    }
+    if (q.startsWith("SELECT domain FROM domains WHERE id=$1")) {
+      const d = domains.get(String(params[0]));
+      return { rows: d ? [{ domain: d.domain }] : [], rowCount: d ? 1 : 0 };
+    }
+    if (q.startsWith("INSERT INTO audit_logs")) {
+      return { rows: [], rowCount: 1 };
     }
     if (q.startsWith("SELECT active, status FROM domains WHERE id = $1")) {
       const d = domains.get(String(params[0]));
@@ -655,5 +663,130 @@ test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guar
     "/domains/:id/ses/disable",
   ]) {
     assert.ok(crmRoutes.includes(p), `Missing CRM proxy route: ${p}`);
+  }
+});
+
+test("Real Fastify HTTP auth, RBAC, validation, blocker, and redaction checks via inject()", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createHmac } = require("node:crypto") as typeof import("node:crypto");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { buildApiApp } = require("../api") as typeof import("../api");
+
+  const h = createInMemoryHarness();
+  const domainUuid = "11111111-1111-4111-8111-111111111111";
+  const negbuy = h.domains.get("dom-negbuy")!;
+  h.domains.set(domainUuid, { ...negbuy, id: domainUuid });
+
+  const app = buildApiApp({ logger: false });
+  const signHeaders = (method: string, url: string, role: string, actor = "user-1") => {
+    const ts = Date.now().toString();
+    const sig = createHmac("sha256", process.env.CRM_IDENTITY_SECRET!)
+      .update(`${ts}\n${method}\n${url}\n${actor}\n${role}`)
+      .digest("hex");
+    return {
+      authorization: `Bearer ${process.env.API_TOKEN}`,
+      "x-crm-actor": actor,
+      "x-crm-role": role,
+      "x-crm-timestamp": ts,
+      "x-crm-signature": sig,
+    };
+  };
+
+  try {
+    // 1. Missing Bearer token -> 401
+    const noAuth = await app.inject({ method: "GET", url: "/v1/ses/settings" });
+    assert.equal(noAuth.statusCode, 401);
+
+    // 2. Valid Bearer, missing HMAC -> 403
+    const noHmac = await app.inject({
+      method: "GET",
+      url: "/v1/ses/settings",
+      headers: { authorization: `Bearer ${process.env.API_TOKEN}` },
+    });
+    assert.equal(noHmac.statusCode, 403);
+
+    // 3. Valid Bearer + HMAC with role=member -> 403 on ALL 9 SES endpoints
+    const protectedEndpoints: Array<{ method: "GET" | "PUT" | "POST"; url: string; payload?: object }> = [
+      { method: "GET", url: "/v1/ses/settings" },
+      { method: "PUT", url: "/v1/ses/settings", payload: { awsRegion: "ap-south-1" } },
+      { method: "POST", url: "/v1/ses/test-connection" },
+      { method: "GET", url: `/v1/domains/${domainUuid}/ses` },
+      { method: "GET", url: `/v1/domains/${domainUuid}/routing` },
+      { method: "POST", url: `/v1/domains/${domainUuid}/ses/setup` },
+      { method: "POST", url: `/v1/domains/${domainUuid}/ses/verify` },
+      { method: "POST", url: `/v1/domains/${domainUuid}/ses/enable` },
+      { method: "POST", url: `/v1/domains/${domainUuid}/ses/disable` },
+    ];
+    for (const ep of protectedEndpoints) {
+      const res = await app.inject({
+        method: ep.method,
+        url: ep.url,
+        headers: signHeaders(ep.method, ep.url, "member"),
+        ...(ep.payload ? { payload: ep.payload } : {}),
+      });
+      assert.equal(res.statusCode, 403, `Expected 403 for member on ${ep.method} ${ep.url}`);
+    }
+
+    // 4. Admin can read global SES settings (no secrets exposed)
+    const getSettings = await app.inject({
+      method: "GET",
+      url: "/v1/ses/settings",
+      headers: signHeaders("GET", "/v1/ses/settings", "admin"),
+    });
+    assert.equal(getSettings.statusCode, 200);
+    const body = getSettings.json() as Record<string, unknown>;
+    assert.equal(body.encryptionKeyConfigured, true);
+    assert.equal(body.credentialsConfigured, false);
+    assert.ok(!("smtpPassword" in body));
+    assert.ok(!("smtp_password_encrypted" in body));
+
+    // 5. Validation errors: invalid AWS region & partial SMTP credentials -> 400
+    const badRegion = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/settings",
+      headers: signHeaders("PUT", "/v1/ses/settings", "admin"),
+      payload: { awsRegion: "invalid-region!!" },
+    });
+    assert.equal(badRegion.statusCode, 400);
+
+    const partialCreds = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/settings",
+      headers: signHeaders("PUT", "/v1/ses/settings", "admin"),
+      payload: { awsRegion: "ap-south-1", smtpUsername: "AKIAIOSFODNN7EXAMPLE" },
+    });
+    assert.equal(partialCreds.statusCode, 400);
+
+    // 6. Enable SES on unverified negbuy.tech -> 409 with exact blockers[]
+    const blockedEnable = await app.inject({
+      method: "POST",
+      url: `/v1/domains/${domainUuid}/ses/enable`,
+      headers: signHeaders("POST", `/v1/domains/${domainUuid}/ses/enable`, "super_admin"),
+    });
+    assert.equal(blockedEnable.statusCode, 409);
+    const blockedJson = blockedEnable.json() as { outboundMode: string; blockers: string[] };
+    assert.equal(blockedJson.outboundMode, "POSTFIX");
+    assert.ok(Array.isArray(blockedJson.blockers) && blockedJson.blockers.length >= 2);
+
+    // 7. Disable SES returns immediately to POSTFIX (200)
+    const disableRes = await app.inject({
+      method: "POST",
+      url: `/v1/domains/${domainUuid}/ses/disable`,
+      headers: signHeaders("POST", `/v1/domains/${domainUuid}/ses/disable`, "admin"),
+    });
+    assert.equal(disableRes.statusCode, 200);
+    assert.equal((disableRes.json() as { outboundMode: string }).outboundMode, "POSTFIX");
+
+    // 8. GET /v1/domains/:id/routing defaults to POSTFIX
+    const routingRes = await app.inject({
+      method: "GET",
+      url: `/v1/domains/${domainUuid}/routing`,
+      headers: signHeaders("GET", `/v1/domains/${domainUuid}/routing`, "admin"),
+    });
+    assert.equal(routingRes.statusCode, 200);
+    assert.equal((routingRes.json() as { outboundMode: string }).outboundMode, "POSTFIX");
+  } finally {
+    await app.close();
+    h.restore();
   }
 });
