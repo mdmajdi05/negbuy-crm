@@ -18,6 +18,7 @@ services:
       SMTP_RELAY_PORT: "25"
       RSPAMD_MILTER_HOST: "mail-rspamd"
       RSPAMD_MILTER_PORT: "11332"
+      DOMAIN_PROVISIONER_URL: "http://mail-dkim-provisioner:3001"
     expose:
       - "3000"
       - "2424"

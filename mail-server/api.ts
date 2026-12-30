@@ -228,7 +228,17 @@ export async function startApi() {
     checks.lmtp = { status: await tcpCheck(config.LMTP_HOST, config.LMTP_PORT) ? "healthy" : "failed" };
     checks.rspamd_milter = { status: await tcpCheck(config.RSPAMD_MILTER_HOST, config.RSPAMD_MILTER_PORT) ? "healthy" : "failed" };
     checks.ses_relay = { status: "not_directly_checked", detail: "Outbound uses local Postfix; verify Postfix relayhost and SES identity with an external delivery test." };
-    checks.dkim_provisioner = { status: config.DOMAIN_PROVISIONER ? "configured" : "not_configured", detail: config.DOMAIN_PROVISIONER ? "Helper path configured (not executed in health probe)." : "DOMAIN_PROVISIONER not set." };
+    const dkimProvisionerConfigured = Boolean(
+      config.DOMAIN_PROVISIONER_URL &&
+      config.DOMAIN_PROVISIONER_TOKEN &&
+      config.DOMAIN_PROVISIONER_TOKEN.length >= 64
+    );
+    checks.dkim_provisioner = {
+      status: dkimProvisionerConfigured ? "configured" : "not_configured",
+      detail: dkimProvisionerConfigured
+        ? "Authenticated internal DKIM worker configured."
+        : "DKIM worker URL or token is missing.",
+    };
     checks.ses_sns_webhook = { status: config.SES_SNS_TOPIC_ARN ? "configured" : "not_configured", detail: config.SES_SNS_TOPIC_ARN ? "SES_SNS_TOPIC_ARN configured." : "SES_SNS_TOPIC_ARN not set; delivery/bounce events will not update messages." };
     const failed = Object.values(checks).some((c) => c.status === "failed");
     return {
@@ -409,9 +419,8 @@ export async function startApi() {
     const { rows } = await pool.query("SELECT status,provisioning_status FROM domains WHERE id=$1", [id]);
     if (!rows[0]) return reply.code(404).send({ error: "domain not found" });
     const { rows: unresolved } = await pool.query("SELECT count(*)::int AS count FROM domain_dns_records WHERE domain_id=$1 AND required=true AND last_status <> 'found'", [id]);
-    const { rows: sesRecords } = await pool.query("SELECT count(*)::int AS count FROM domain_dns_records WHERE domain_id=$1 AND record_type='CNAME' AND purpose ILIKE 'SES DKIM%'", [id]);
-    if (rows[0].status !== "dns_verified" || unresolved[0].count > 0 || rows[0].provisioning_status !== "ready" || sesRecords[0].count < 3) {
-      return reply.code(409).send({ error: "domain cannot be activated: provisioning, required DNS records and three SES Easy DKIM CNAME records must be configured and verified", status: rows[0].status, provisioning: rows[0].provisioning_status, unresolvedRecords: unresolved[0].count, sesDkimRecords: sesRecords[0].count });
+    if (rows[0].status !== "dns_verified" || unresolved[0].count > 0 || rows[0].provisioning_status !== "ready") {
+      return reply.code(409).send({ error: "domain cannot be activated: provisioning and all required DNS records must be verified", status: rows[0].status, provisioning: rows[0].provisioning_status, unresolvedRecords: unresolved[0].count });
     }
     await pool.query("UPDATE domains SET active=true,status='active',updated_at=now() WHERE id=$1", [id]);
     await audit(req, "domain.activated", "domain", id, { actor: actor.id });
