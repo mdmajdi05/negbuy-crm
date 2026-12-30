@@ -243,10 +243,11 @@ function toIsoOrNull(v: string | Date | null | undefined): string | null {
 
 export function sanitizeSesError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  // Redact any accidental credential fragments before storing or returning.
+  // Redact any accidental credential or AWS access-key fragments before storing or returning.
   return msg
     .replace(/password[=:]\s*\S+/gi, "password=***")
     .replace(/auth[=:]\s*\S+/gi, "auth=***")
+    .replace(/\b(A[KS]IA)[0-9A-Z]{16}\b/g, "$1****************")
     .slice(0, 500);
 }
 
@@ -622,6 +623,8 @@ export async function getDomainSesStatus(domainId: string) {
 
 export function computeStaticEnableBlockers(
   domainRow: {
+    active?: boolean | null;
+    status?: string | null;
     ses_identity_status?: string | null;
     ses_dkim_status?: string | null;
     ses_identity_created_at?: unknown;
@@ -629,6 +632,11 @@ export function computeStaticEnableBlockers(
   globalStatus: GlobalSesStatus,
 ): string[] {
   const blockers: string[] = [];
+  if (domainRow.active === false || (domainRow.status && domainRow.status !== "active")) {
+    blockers.push(
+      `Domain must be active before enabling SES (current status: "${domainRow.status ?? "inactive"}").`,
+    );
+  }
   if (!globalStatus.encryptionKeyConfigured) {
     blockers.push("MAIL_SES_ENCRYPTION_KEY is not configured on the Mail Server.");
   }
@@ -657,6 +665,17 @@ export function computeStaticEnableBlockers(
 export async function validateAndEnableDomainSes(domainId: string, domain: string) {
   const globalStatus = await getGlobalSesStatus();
   const blockers: string[] = [];
+
+  const domStateRes = await pool.query<{ active: boolean; status: string }>(
+    `SELECT active, status FROM domains WHERE id = $1`,
+    [domainId],
+  );
+  const domState = domStateRes.rows[0];
+  if (!domState || !domState.active || domState.status !== "active") {
+    blockers.push(
+      `Domain must be active before enabling SES (current status: "${domState?.status ?? "not_found"}").`,
+    );
+  }
 
   if (!globalStatus.encryptionKeyConfigured) {
     blockers.push("MAIL_SES_ENCRYPTION_KEY is not configured on the Mail Server.");

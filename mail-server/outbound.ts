@@ -80,7 +80,14 @@ export async function testSesSmtpConnection(): Promise<{
   smtpPort: number;
   error?: string;
 }> {
-  const creds = await getGlobalSesSmtpCredentials();
+  let creds: Awaited<ReturnType<typeof getGlobalSesSmtpCredentials>>;
+  try {
+    creds = await getGlobalSesSmtpCredentials();
+  } catch (err) {
+    const safeError = sanitizeSesError(err);
+    await recordSesConnectionTest(false, safeError).catch(() => {});
+    return { ok: false, smtpHost: "", smtpPort: 587, error: safeError };
+  }
   const tempTransport = transportFactoryOverride
     ? transportFactoryOverride({
         host: creds.smtpHost,

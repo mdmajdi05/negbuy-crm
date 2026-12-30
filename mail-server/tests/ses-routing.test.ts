@@ -192,6 +192,10 @@ function createInMemoryHarness() {
       insertedMessages.push({ id, params });
       return { rows: [{ id }], rowCount: 1 };
     }
+    if (q.startsWith("SELECT active, status FROM domains WHERE id = $1")) {
+      const d = domains.get(String(params[0]));
+      return { rows: d ? [{ active: d.active, status: d.status }] : [], rowCount: d ? 1 : 0 };
+    }
     if (q.startsWith("SELECT id, domain, active, status, outbound_mode")) {
       const d = domains.get(String(params[0]));
       return { rows: d ? [{ ...d }] : [], rowCount: d ? 1 : 0 };
@@ -313,6 +317,9 @@ test("AES-256-GCM encryption round-trip, tamper rejection, masking, and missing-
   assert.equal(sesMod.maskSmtpUsername("AKIAIOSFODNN7EXAMPLE"), "AKIA****MPLE");
   assert.equal(sesMod.isSesEncryptionKeyConfigured(""), false);
   assert.throws(() => sesMod.encryptSesSecret(secret, ""));
+  const redacted = sesMod.sanitizeSesError(new Error("Invalid key AKIAIOSFODNN7EXAMPLE password=secret123"));
+  assert.ok(!redacted.includes("AKIAIOSFODNN7EXAMPLE"));
+  assert.ok(!redacted.includes("secret123"));
 });
 
 test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cache invalidation, and MIME fidelity", async () => {
@@ -429,6 +436,15 @@ test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cac
     assert.equal(blocked.enabled, false);
     assert.equal(blocked.outboundMode, "POSTFIX");
     assert.ok(blocked.blockers.length >= 2);
+
+    // 6b. Inactive/disabled domain CANNOT enable SES even if AWS identity is verified.
+    h.domains.get("dom-evaflux")!.active = false;
+    h.domains.get("dom-evaflux")!.status = "disabled";
+    const blockedInactive = await sesMod.validateAndEnableDomainSes("dom-evaflux", "evaflux.com");
+    assert.equal(blockedInactive.enabled, false);
+    assert.ok(blockedInactive.blockers.some((b) => b.toLowerCase().includes("active")));
+    h.domains.get("dom-evaflux")!.active = true;
+    h.domains.get("dom-evaflux")!.status = "active";
 
     // 7. Mark identity & DKIM verified in AWS → now enabling SES succeeds.
     awsIdentities.set("evaflux.com", {
@@ -549,6 +565,17 @@ test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cac
     const lastPostfixRaw = sentViaPostfix[sentViaPostfix.length - 1]!.raw.toString("utf8");
     assert.ok(lastPostfixRaw.includes("References: <orig@example.com>"));
     assert.ok(lastPostfixRaw.includes("spec.pdf"));
+
+    // Gracefully handle decryption failure (e.g., rotated MAIL_SES_ENCRYPTION_KEY) in testSesSmtpConnection
+    const origEncKey = process.env.MAIL_SES_ENCRYPTION_KEY;
+    const savedCfgMod = require("../config") as typeof import("../config");
+    const prevCfgKey = savedCfgMod.config.MAIL_SES_ENCRYPTION_KEY;
+    savedCfgMod.config.MAIL_SES_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    const rotatedTest = await outboundMod.testSesSmtpConnection();
+    assert.equal(rotatedTest.ok, false);
+    assert.equal(h.sesSettings.connection_status, "failed");
+    savedCfgMod.config.MAIL_SES_ENCRYPTION_KEY = prevCfgKey;
+    process.env.MAIL_SES_ENCRYPTION_KEY = origEncKey;
   } finally {
     h.restore();
   }
