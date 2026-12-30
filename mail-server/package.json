@@ -6,7 +6,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx watch index.ts",
-    "migrate": "psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql"
+    "migrate": "psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql && psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/002_domain_ses_routing.sql",
+    "test": "tsx --test tests/ses-routing.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -14,6 +15,7 @@
   "description": "",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/client-sesv2": "^3.1199.0",
     "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@types/sanitize-html": "^2.16.2",
     "dotenv": "^18.0.10",

@@ -20,6 +20,7 @@ export const baseApi = createApi({
     "Content",
     "MailHealth",
     "MailDomain",
+    "MailSes",
     "MailMailbox",
     "MailMessage",
     "MailRetention",

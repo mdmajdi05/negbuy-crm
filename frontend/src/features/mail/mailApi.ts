@@ -48,9 +48,70 @@ export interface MailDomain {
   mail_hostname?: string | null;
   public_dkim_value?: string | null;
   dns_verified_at?: string | null;
+  outbound_mode?: "POSTFIX" | "SES";
+  ses_identity_status?: string;
+  ses_dkim_status?: string;
+  ses_identity_created_at?: string | null;
+  ses_last_verified_at?: string | null;
+  ses_setup_error?: string | null;
   mailbox_count?: number;
   message_count?: number;
   created_at?: string;
+}
+
+export interface MailSesSettings {
+  encryptionKeyConfigured: boolean;
+  awsRegion: string | null;
+  credentialsConfigured: boolean;
+  smtpUsernameHint: string | null;
+  smtpEndpointHost: string | null;
+  smtpPort: number;
+  connectionStatus: "not_configured" | "configured" | "healthy" | "failed";
+  connectionError: string | null;
+  lastTestedAt: string | null;
+  configVersion: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface MailSesDkimRecord {
+  id?: string;
+  type: "CNAME";
+  host: string;
+  value: string;
+  purpose: string;
+  status: string;
+  observedValue?: string | null;
+  checkedAt?: string | null;
+}
+
+export interface MailDomainSesStatus {
+  domainId: string;
+  domain: string;
+  domainStatus: string;
+  domainActive: boolean;
+  outboundMode: "POSTFIX" | "SES";
+  identityStatus: string;
+  dkimStatus: string;
+  dkimTokens: string[];
+  dkimRecords: MailSesDkimRecord[];
+  identityCreatedAt: string | null;
+  lastVerifiedAt: string | null;
+  setupError: string | null;
+  canEnableSes: boolean;
+  enableBlockers: string[];
+  globalSesConfigured: boolean;
+}
+
+export interface MailDomainRoutingStatus {
+  domainId: string;
+  domain: string;
+  outboundMode: "POSTFIX" | "SES";
+  identityStatus: string;
+  dkimStatus: string;
+  canEnableSes: boolean;
+  enableBlockers: string[];
+  globalSesConfigured: boolean;
 }
 
 export interface MailDnsRecord {
@@ -318,6 +379,78 @@ export const mailApi = baseApi.injectEndpoints({
       providesTags: (_res, _err, id) => [{ type: "MailDomain", id: `ready-${id}` }],
     }),
 
+    // Centralized Amazon SES & Domain-Wise Outbound Routing
+    getMailSesSettings: builder.query<MailSesSettings, void>({
+      query: () => ({ url: "/mail/ses/settings", method: "GET" }),
+      providesTags: ["MailSes"],
+    }),
+    saveMailSesSettings: builder.mutation<
+      MailSesSettings,
+      { awsRegion: string; smtpUsername?: string; smtpPassword?: string }
+    >({
+      query: (body) => ({ url: "/mail/ses/settings", method: "PUT", data: body }),
+      invalidatesTags: ["MailSes", "MailDomain", "MailAudit"],
+    }),
+    testMailSesConnection: builder.mutation<
+      { ok: boolean; smtpHost: string; smtpPort: number; error?: string },
+      void
+    >({
+      query: () => ({ url: "/mail/ses/test-connection", method: "POST" }),
+      invalidatesTags: ["MailSes", "MailAudit"],
+    }),
+    getMailDomainSes: builder.query<MailDomainSesStatus, string>({
+      query: (id) => ({ url: `/mail/domains/${id}/ses`, method: "GET" }),
+      providesTags: (_res, _err, id) => [{ type: "MailSes", id: `domain-${id}` }],
+    }),
+    getMailDomainRouting: builder.query<MailDomainRoutingStatus, string>({
+      query: (id) => ({ url: `/mail/domains/${id}/routing`, method: "GET" }),
+      providesTags: (_res, _err, id) => [{ type: "MailSes", id: `routing-${id}` }],
+    }),
+    setupMailDomainSes: builder.mutation<MailDomainSesStatus, string>({
+      query: (id) => ({ url: `/mail/domains/${id}/ses/setup`, method: "POST" }),
+      invalidatesTags: (_res, _err, id) => [
+        { type: "MailSes", id: `domain-${id}` },
+        { type: "MailSes", id: `routing-${id}` },
+        { type: "MailDomain", id: `dns-${id}` },
+        "MailDomain",
+        "MailAudit",
+      ],
+    }),
+    verifyMailDomainSes: builder.mutation<MailDomainSesStatus, string>({
+      query: (id) => ({ url: `/mail/domains/${id}/ses/verify`, method: "POST" }),
+      invalidatesTags: (_res, _err, id) => [
+        { type: "MailSes", id: `domain-${id}` },
+        { type: "MailSes", id: `routing-${id}` },
+        { type: "MailDomain", id: `dns-${id}` },
+        "MailDomain",
+        "MailAudit",
+      ],
+    }),
+    enableMailDomainSes: builder.mutation<
+      { ok: boolean; outboundMode: "SES"; status: MailDomainSesStatus },
+      string
+    >({
+      query: (id) => ({ url: `/mail/domains/${id}/ses/enable`, method: "POST" }),
+      invalidatesTags: (_res, _err, id) => [
+        { type: "MailSes", id: `domain-${id}` },
+        { type: "MailSes", id: `routing-${id}` },
+        "MailDomain",
+        "MailAudit",
+      ],
+    }),
+    disableMailDomainSes: builder.mutation<
+      { ok: boolean; outboundMode: "POSTFIX"; status: MailDomainSesStatus },
+      string
+    >({
+      query: (id) => ({ url: `/mail/domains/${id}/ses/disable`, method: "POST" }),
+      invalidatesTags: (_res, _err, id) => [
+        { type: "MailSes", id: `domain-${id}` },
+        { type: "MailSes", id: `routing-${id}` },
+        "MailDomain",
+        "MailAudit",
+      ],
+    }),
+
     // Mailboxes
     getMailMailboxes: builder.query<
       { mailboxes: MailMailbox[] },
@@ -568,6 +701,15 @@ export const {
   useActivateMailDomainMutation,
   useDisableMailDomainMutation,
   useGetMailDomainReadinessQuery,
+  useGetMailSesSettingsQuery,
+  useSaveMailSesSettingsMutation,
+  useTestMailSesConnectionMutation,
+  useGetMailDomainSesQuery,
+  useGetMailDomainRoutingQuery,
+  useSetupMailDomainSesMutation,
+  useVerifyMailDomainSesMutation,
+  useEnableMailDomainSesMutation,
+  useDisableMailDomainSesMutation,
   useGetMailMailboxesQuery,
   useCreateMailMailboxMutation,
   useUpdateMailMailboxMutation,

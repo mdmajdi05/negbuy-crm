@@ -4,15 +4,17 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Cloud,
   Copy,
   Globe,
+  KeyRound,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AccessDenied } from "@/components/layout/AccessDenied";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -26,18 +28,26 @@ import {
   useCreateMailDomainMutation,
   useDeleteMailDomainDnsMutation,
   useDisableMailDomainMutation,
+  useDisableMailDomainSesMutation,
+  useEnableMailDomainSesMutation,
   useGetMailDomainDnsQuery,
   useGetMailDomainReadinessQuery,
+  useGetMailDomainSesQuery,
   useGetMailDomainsQuery,
+  useGetMailSesSettingsQuery,
   useProvisionMailDomainMutation,
+  useSaveMailSesSettingsMutation,
+  useSetupMailDomainSesMutation,
+  useTestMailSesConnectionMutation,
   useVerifyMailDomainDnsMutation,
+  useVerifyMailDomainSesMutation,
 } from "@/features/mail/mailApi";
 import { isAdminLike } from "@/lib/permissions";
 import { useToast } from "@/lib/useToast";
 
 function dnsBadge(status?: string) {
   const s = (status ?? "pending").toLowerCase();
-  if (s === "found" || s === "ready" || s === "active" || s === "dns_verified") {
+  if (s === "found" || s === "ready" || s === "active" || s === "dns_verified" || s === "verified" || s === "healthy") {
     return (
       <Badge variant="success">
         <CheckCircle2 className="h-3 w-3" />
@@ -45,7 +55,7 @@ function dnsBadge(status?: string) {
       </Badge>
     );
   }
-  if (s === "mismatch" || s === "error" || s === "failed" || s === "disabled") {
+  if (s === "mismatch" || s === "error" || s === "failed" || s === "disabled" || s === "temporary_failure") {
     return (
       <Badge variant="danger">
         <XCircle className="h-3 w-3" />
@@ -59,6 +69,12 @@ function dnsBadge(status?: string) {
       {s}
     </Badge>
   );
+}
+
+function formatDateTime(value?: string | null) {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
 }
 
 export default function MailDomainsPage() {
@@ -82,6 +98,11 @@ export default function MailDomainsPage() {
     recordId: string;
     label: string;
   } | null>(null);
+  const [sesDisableTargetId, setSesDisableTargetId] = useState<string | null>(null);
+  const [sesRegion, setSesRegion] = useState("");
+  const [sesRegionInitialized, setSesRegionInitialized] = useState(false);
+  const [sesSmtpUser, setSesSmtpUser] = useState("");
+  const [sesSmtpPass, setSesSmtpPass] = useState("");
 
   const {
     data: domainsData,
@@ -91,6 +112,23 @@ export default function MailDomainsPage() {
   } = useGetMailDomainsQuery(undefined, { skip: !admin });
   const domains = domainsData?.domains ?? [];
   const activeDomain = domains.find((d) => d.id === selectedId) ?? domains[0];
+
+  const { data: sesSettings, refetch: refetchSesSettings } = useGetMailSesSettingsQuery(
+    undefined,
+    { skip: !admin },
+  );
+  const {
+    data: domainSes,
+    refetch: refetchDomainSes,
+    isFetching: loadingDomainSes,
+  } = useGetMailDomainSesQuery(activeDomain?.id ?? "", { skip: !admin || !activeDomain?.id });
+
+  useEffect(() => {
+    if (sesSettings?.awsRegion && !sesRegionInitialized) {
+      setSesRegion(sesSettings.awsRegion);
+      setSesRegionInitialized(true);
+    }
+  }, [sesSettings?.awsRegion, sesRegionInitialized]);
 
   const { data: dnsData, refetch: refetchDns, isFetching: loadingDns } = useGetMailDomainDnsQuery(
     activeDomain?.id ?? "",
@@ -107,6 +145,12 @@ export default function MailDomainsPage() {
   const [verifyDns, { isLoading: verifying }] = useVerifyMailDomainDnsMutation();
   const [activateDomain, { isLoading: activating }] = useActivateMailDomainMutation();
   const [disableDomain, { isLoading: disabling }] = useDisableMailDomainMutation();
+  const [saveSesSettings, { isLoading: savingSes }] = useSaveMailSesSettingsMutation();
+  const [testSesConnection, { isLoading: testingSes }] = useTestMailSesConnectionMutation();
+  const [setupDomainSes, { isLoading: settingUpSes }] = useSetupMailDomainSesMutation();
+  const [verifyDomainSes, { isLoading: verifyingSes }] = useVerifyMailDomainSesMutation();
+  const [enableDomainSes, { isLoading: enablingSes }] = useEnableMailDomainSesMutation();
+  const [disableDomainSes, { isLoading: disablingSes }] = useDisableMailDomainSesMutation();
 
   if (me && !admin) {
     return <AccessDenied description="Only Admin and Super Admin users can manage Mail Server domains and DNS records." />;
@@ -227,6 +271,104 @@ export default function MailDomainsPage() {
     }
   };
 
+  const handleSaveSesSettings = async () => {
+    const cleanRegion = sesRegion.trim().toLowerCase();
+    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(cleanRegion)) {
+      toast.error("Enter a valid AWS region, e.g. us-east-1 or ap-south-1");
+      return;
+    }
+    const hasUser = Boolean(sesSmtpUser.trim());
+    const hasPass = Boolean(sesSmtpPass);
+    if (hasUser !== hasPass) {
+      toast.error("Enter both SES SMTP username and password together");
+      return;
+    }
+    try {
+      await saveSesSettings({
+        awsRegion: cleanRegion,
+        ...(hasUser && hasPass ? { smtpUsername: sesSmtpUser.trim(), smtpPassword: sesSmtpPass } : {}),
+      }).unwrap();
+      // Never retain plaintext credentials in component state after saving.
+      setSesSmtpUser("");
+      setSesSmtpPass("");
+      toast.success("Global Amazon SES settings saved", `Region: ${cleanRegion}`);
+      void refetchSesSettings();
+      if (activeDomain?.id) void refetchDomainSes();
+    } catch (err) {
+      toast.error("Failed to save SES settings", (err as { message?: string })?.message);
+    }
+  };
+
+  const handleTestSesConnection = async () => {
+    try {
+      const res = await testSesConnection().unwrap();
+      toast.success("Amazon SES SMTP connection healthy", `${res.smtpHost}:${res.smtpPort}`);
+      void refetchSesSettings();
+    } catch (err) {
+      toast.error("SES SMTP connection test failed", (err as { message?: string })?.message);
+      void refetchSesSettings();
+    }
+  };
+
+  const handleSetupDomainSes = async (id: string) => {
+    try {
+      await setupDomainSes(id).unwrap();
+      toast.success(
+        "Amazon SES domain identity ready",
+        "Add the 3 AWS-generated Easy DKIM CNAME records at your DNS provider, then verify.",
+      );
+      void refetchDns();
+      void refetchDomainSes();
+    } catch (err) {
+      toast.error("SES setup failed", (err as { message?: string })?.message);
+      void refetchDomainSes();
+    }
+  };
+
+  const handleVerifyDomainSes = async (id: string) => {
+    try {
+      const res = await verifyDomainSes(id).unwrap();
+      if (res.identityStatus === "verified" && res.dkimStatus === "verified") {
+        toast.success("SES identity & DKIM verified", "You can now enable Amazon SES for this domain.");
+      } else {
+        toast.warning(
+          "SES verification pending",
+          `Identity: ${res.identityStatus} • DKIM: ${res.dkimStatus}`,
+        );
+      }
+      void refetchDns();
+      void refetchDomainSes();
+    } catch (err) {
+      toast.error("SES verification failed", (err as { message?: string })?.message);
+    }
+  };
+
+  const handleEnableDomainSes = async (id: string) => {
+    try {
+      await enableDomainSes(id).unwrap();
+      toast.success("Amazon SES enabled", "New outgoing emails for this domain now route via Amazon SES.");
+      void refetchDomainSes();
+    } catch (err) {
+      toast.error("Cannot enable Amazon SES", (err as { message?: string })?.message);
+      void refetchDomainSes();
+    }
+  };
+
+  const handleDisableDomainSes = async () => {
+    if (!sesDisableTargetId) return;
+    try {
+      await disableDomainSes(sesDisableTargetId).unwrap();
+      toast.success(
+        "Switched back to Postfix",
+        "New outgoing emails now use existing Postfix routing immediately. SES identity & credentials are preserved.",
+      );
+      setSesDisableTargetId(null);
+      void refetchDomainSes();
+    } catch (err) {
+      toast.error("Failed to disable SES", (err as { message?: string })?.message);
+    }
+  };
+
   const sesCnameCount = (dnsData?.records ?? []).filter(
     (r) => (r.record_type ?? "").toUpperCase() === "CNAME" && r.purpose.toLowerCase().startsWith("ses dkim"),
   ).length;
@@ -260,6 +402,124 @@ export default function MailDomainsPage() {
         </div>
       )}
 
+      {/* Centralized Global Amazon SES Settings */}
+      <Card className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Cloud className="h-5 w-5 text-blue-700" />
+              <h2 className="text-base font-bold text-slate-900">
+                Global Amazon SES Settings (Optional Domain-Wise Routing)
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              One AWS account, one region, and one AES-256-GCM encrypted SMTP credential pair.
+              Existing and new domains default strictly to <strong>POSTFIX</strong> until you
+              explicitly enable SES per domain.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant={sesSettings?.encryptionKeyConfigured ? "success" : "danger"}>
+              <KeyRound className="h-3 w-3" />
+              Key: {sesSettings?.encryptionKeyConfigured ? "Configured" : "Missing"}
+            </Badge>
+            <Badge variant={sesSettings?.credentialsConfigured ? "success" : "warning"}>
+              Credentials: {sesSettings?.credentialsConfigured ? "Configured" : "Not configured"}
+            </Badge>
+            {dnsBadge(sesSettings?.connectionStatus ?? "not_configured")}
+          </div>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-3">
+          <div>
+            <label htmlFor="ses-aws-region" className="mb-1 block text-xs font-semibold text-slate-700">
+              AWS Region
+            </label>
+            <input
+              id="ses-aws-region"
+              value={sesRegion}
+              onChange={(e) => setSesRegion(e.target.value)}
+              placeholder="us-east-1"
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="ses-smtp-username" className="mb-1 block text-xs font-semibold text-slate-700">
+              SES SMTP Username
+            </label>
+            <input
+              id="ses-smtp-username"
+              value={sesSmtpUser}
+              onChange={(e) => setSesSmtpUser(e.target.value)}
+              autoComplete="off"
+              placeholder={
+                sesSettings?.credentialsConfigured
+                  ? `${sesSettings.smtpUsernameHint ?? "Saved"} (leave blank to keep)`
+                  : "AKIA..."
+              }
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="ses-smtp-password" className="mb-1 block text-xs font-semibold text-slate-700">
+              SES SMTP Password
+            </label>
+            <input
+              id="ses-smtp-password"
+              type="password"
+              value={sesSmtpPass}
+              onChange={(e) => setSesSmtpPass(e.target.value)}
+              autoComplete="new-password"
+              placeholder={
+                sesSettings?.credentialsConfigured
+                  ? "•••••••• (leave blank to keep)"
+                  : "Enter SES SMTP password"
+              }
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+            />
+          </div>
+        </div>
+
+        {sesSettings?.connectionError && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+            Last connection error: {sesSettings.connectionError}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              Endpoint:{" "}
+              <code className="font-mono text-slate-800">
+                {sesSettings?.smtpEndpointHost
+                  ? `${sesSettings.smtpEndpointHost}:${sesSettings.smtpPort}`
+                  : "not configured"}
+              </code>
+            </span>
+            <span>• Last tested: {formatDateTime(sesSettings?.lastTestedAt)}</span>
+            {!sesSettings?.encryptionKeyConfigured && (
+              <span className="font-semibold text-red-700">
+                Set MAIL_SES_ENCRYPTION_KEY on Mail Server to store SMTP credentials.
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleTestSesConnection}
+              loading={testingSes}
+              disabled={!sesSettings?.credentialsConfigured}
+            >
+              Test Connection
+            </Button>
+            <Button size="sm" onClick={handleSaveSesSettings} loading={savingSes}>
+              Save Configuration
+            </Button>
+          </div>
+        </div>
+      </Card>
+
       <div className="grid gap-5 lg:grid-cols-12">
         <Card className="p-0 lg:col-span-4 overflow-hidden">
           <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
@@ -288,9 +548,12 @@ export default function MailDomainsPage() {
                     <span className="font-semibold text-slate-900">{d.domain}</span>
                     {dnsBadge(d.status)}
                   </div>
-                  <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                     <span>DKIM: {d.provisioning_status}</span>
                     <span>• {d.mailbox_count ?? 0} mailboxes</span>
+                    <Badge variant={d.outbound_mode === "SES" ? "success" : "neutral"}>
+                      Route: {d.outbound_mode === "SES" ? "SES" : "POSTFIX"}
+                    </Badge>
                   </div>
                 </button>
               );
@@ -307,9 +570,18 @@ export default function MailDomainsPage() {
             <>
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-xl font-bold text-slate-900">{activeDomain.domain}</h2>
                     {dnsBadge(activeDomain.status)}
+                    <Badge
+                      variant={
+                        (domainSes?.outboundMode ?? activeDomain.outbound_mode) === "SES"
+                          ? "success"
+                          : "neutral"
+                      }
+                    >
+                      Outbound: {domainSes?.outboundMode ?? activeDomain.outbound_mode ?? "POSTFIX"}
+                    </Badge>
                   </div>
                   <p className="mt-1 text-xs text-slate-600">
                     DKIM selector: <code className="font-mono">{activeDomain.dkim_selector}</code>{" "}
@@ -357,6 +629,144 @@ export default function MailDomainsPage() {
                     </Button>
                   )}
                 </div>
+              </div>
+
+              {/* Domain-Wise Amazon SES Identity & Outbound Routing */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Amazon SES Identity &amp; Outbound Routing
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Current outbound route:{" "}
+                      <strong>
+                        {domainSes?.outboundMode ?? activeDomain.outbound_mode ?? "POSTFIX"}
+                      </strong>{" "}
+                      • Identity: <strong>{domainSes?.identityStatus ?? "not_started"}</strong> •
+                      Easy DKIM: <strong>{domainSes?.dkimStatus ?? "not_started"}</strong>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Created: {formatDateTime(domainSes?.identityCreatedAt)} • Last verified:{" "}
+                      {formatDateTime(domainSes?.lastVerifiedAt)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleSetupDomainSes(activeDomain.id)}
+                      loading={settingUpSes}
+                    >
+                      Set up Amazon SES
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleVerifyDomainSes(activeDomain.id)}
+                      loading={verifyingSes || loadingDomainSes}
+                    >
+                      Verify Identity
+                    </Button>
+                    {(domainSes?.outboundMode ?? activeDomain.outbound_mode) === "SES" ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => setSesDisableTargetId(activeDomain.id)}
+                      >
+                        Disable SES
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => handleEnableDomainSes(activeDomain.id)}
+                        loading={enablingSes}
+                      >
+                        Enable SES
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {domainSes?.setupError && (
+                  <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+                    SES error: {domainSes.setupError}
+                  </p>
+                )}
+
+                {domainSes &&
+                  domainSes.outboundMode !== "SES" &&
+                  domainSes.enableBlockers.length > 0 && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                      <p className="font-semibold">Before enabling SES for {activeDomain.domain}:</p>
+                      <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                        {domainSes.enableBlockers.map((b) => (
+                          <li key={b}>{b}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                {domainSes && domainSes.dkimRecords.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 uppercase">
+                        <tr>
+                          <th className="px-3 py-2">Type</th>
+                          <th className="px-3 py-2">Hostname</th>
+                          <th className="px-3 py-2">Target Value</th>
+                          <th className="px-3 py-2">Status</th>
+                          <th className="px-3 py-2">Last Checked</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {domainSes.dkimRecords.map((rec) => (
+                          <tr key={rec.host}>
+                            <td className="px-3 py-2 font-bold">{rec.type}</td>
+                            <td className="px-3 py-2 font-mono break-all">
+                              <div className="flex items-center gap-1">
+                                <span>{rec.host}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyValue(rec.host)}
+                                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  title="Copy hostname"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 font-mono break-all">
+                              <div className="flex items-center gap-1">
+                                <span>{rec.value}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyValue(rec.value)}
+                                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  title="Copy target value"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2">{dnsBadge(rec.status)}</td>
+                            <td className="px-3 py-2 text-[11px] text-slate-500">
+                              {formatDateTime(rec.checkedAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500">
+                  Add the 3 AWS-generated CNAME records manually at your DNS provider (Cloudflare,
+                  GoDaddy, Route 53, etc.). Inbound MX, Postfix, and Rspamd DKIM records are
+                  preserved untouched, and SPF records are not automatically modified. If SES fails
+                  for an SES-enabled domain, sending returns an error and never falls back silently
+                  to Postfix.
+                </p>
               </div>
 
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
@@ -448,13 +858,15 @@ export default function MailDomainsPage() {
                               <button
                                 type="button"
                                 title="Delete DNS record"
-                                onClick={() =>
+                                onClick={() => {
+                                  const recordId = r.id;
+                                  if (!recordId) return;
                                   setDeleteDnsTarget({
                                     domainId: activeDomain.id,
-                                    recordId: r.id!,
+                                    recordId,
                                     label: `${type} ${r.host}`,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -508,8 +920,11 @@ export default function MailDomainsPage() {
       >
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Domain</label>
+            <label htmlFor="add-domain-name" className="mb-1 block text-xs font-semibold text-slate-700">
+              Domain
+            </label>
             <input
+              id="add-domain-name"
               value={newDomain}
               onChange={(e) => setNewDomain(e.target.value)}
               placeholder="evaflux.com"
@@ -517,8 +932,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">DKIM Selector</label>
+            <label htmlFor="add-domain-selector" className="mb-1 block text-xs font-semibold text-slate-700">
+              DKIM Selector
+            </label>
             <input
+              id="add-domain-selector"
               value={newSelector}
               onChange={(e) => setNewSelector(e.target.value)}
               placeholder="mail"
@@ -546,8 +964,11 @@ export default function MailDomainsPage() {
       >
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Record Type</label>
+            <label htmlFor="dns-record-type" className="mb-1 block text-xs font-semibold text-slate-700">
+              Record Type
+            </label>
             <select
+              id="dns-record-type"
               value={dnsType}
               onChange={(e) => setDnsType(e.target.value as "CNAME" | "TXT" | "MX" | "A")}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
@@ -559,8 +980,11 @@ export default function MailDomainsPage() {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Host / Name</label>
+            <label htmlFor="dns-record-host" className="mb-1 block text-xs font-semibold text-slate-700">
+              Host / Name
+            </label>
             <input
+              id="dns-record-host"
               value={dnsHost}
               onChange={(e) => setDnsHost(e.target.value)}
               placeholder="token._domainkey.example.com"
@@ -568,8 +992,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Value / Target</label>
+            <label htmlFor="dns-record-value" className="mb-1 block text-xs font-semibold text-slate-700">
+              Value / Target
+            </label>
             <input
+              id="dns-record-value"
               value={dnsValue}
               onChange={(e) => setDnsValue(e.target.value)}
               placeholder="token.dkim.amazonses.com"
@@ -577,8 +1004,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Purpose</label>
+            <label htmlFor="dns-record-purpose" className="mb-1 block text-xs font-semibold text-slate-700">
+              Purpose
+            </label>
             <input
+              id="dns-record-purpose"
               value={dnsPurpose}
               onChange={(e) => setDnsPurpose(e.target.value)}
               placeholder="SES DKIM 1"
@@ -610,6 +1040,16 @@ export default function MailDomainsPage() {
         message={`Delete DNS record "${deleteDnsTarget?.label ?? ""}" from Mail Server? This action is audited. You can re-add it later if needed.`}
         confirmLabel="Delete Record"
         loading={deletingDns}
+      />
+
+      <ConfirmDialog
+        open={Boolean(sesDisableTargetId)}
+        onClose={() => setSesDisableTargetId(null)}
+        onConfirm={handleDisableDomainSes}
+        title="Switch Domain Back to Postfix"
+        message="New outgoing emails for this domain will immediately return to your existing Postfix SMTP relay. Your SES domain identity and global credentials will be preserved."
+        confirmLabel="Disable SES (Use Postfix)"
+        loading={disablingSes}
       />
     </div>
   );

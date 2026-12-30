@@ -51,6 +51,10 @@ set +a
 : "${CRM_IDENTITY_SECRET:?CRM_IDENTITY_SECRET must be set in .env}"
 API_PORT="${API_PORT:-3000}"
 
+if [[ -z "${MAIL_SES_ENCRYPTION_KEY:-}" ]]; then
+  echo "NOTE: MAIL_SES_ENCRYPTION_KEY is not set. Existing Postfix routing continues normally; set it before saving global Amazon SES SMTP credentials."
+fi
+
 # 2. Ensure dedicated unprivileged Linux service user exists (never add to _rspamd group!)
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   echo "==> Creating service user: $SERVICE_USER"
@@ -73,7 +77,7 @@ if [[ "$INIT_DB" == "true" ]]; then
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
 fi
 
-echo "==> Applying idempotent migration: migrations/001_crm_mail_features.sql"
+echo "==> Applying idempotent migrations in order: 001_crm_mail_features.sql -> 002_domain_ses_routing.sql"
 npm run migrate
 
 # 5. Install restricted root-owned DKIM provisioner helper

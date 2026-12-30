@@ -7,15 +7,20 @@ import {
   createMailMailbox,
   deleteMailDomainDns,
   disableMailDomain,
+  disableMailDomainSes,
+  enableMailDomainSes,
   executeMailCleanup,
   executeMailPurge,
   forwardMailMessage,
   getMailConnectionStatus,
   getMailDomainDns,
   getMailDomainReadiness,
+  getMailDomainRouting,
+  getMailDomainSes,
   getMailMessage,
   getMailReadiness,
   getMailRetention,
+  getMailSesSettings,
   getMailTestRun,
   listDomainMailMailboxes,
   listMailAuditLogs,
@@ -30,15 +35,19 @@ import {
   removeMailProtectedSender,
   replyMailMessage,
   restoreMailDeletedMessage,
+  saveMailSesSettings,
   sendMailMessage,
+  setupMailDomainSes,
   startMailInboundTest,
   startMailOutboundTest,
   startMailReplyTest,
   syncMailboxesWithCrm,
+  testMailSesConnection,
   updateMailMailbox,
   updateMailMessage,
   updateMailRetention,
   verifyMailDomainDns,
+  verifyMailDomainSes,
 } from "../../controller/crm/mailServer.controller.ts";
 import { requireAuth, requireModule, requireRole } from "../../middleware/auth.ts";
 import { requireFeature } from "../../middleware/featureAuth.ts";
@@ -66,6 +75,17 @@ mailServerRouter.post("/domains/:id/activate", adminOnly, requireFeature("mail:d
 mailServerRouter.patch("/domains/:id", adminOnly, requireFeature("mail:domains"), disableMailDomain);
 mailServerRouter.get("/domains/:id/readiness", adminOnly, requireFeature("mail:domains"), getMailDomainReadiness);
 mailServerRouter.get("/domains/:id/mailboxes", adminOnly, requireFeature("mail:mailboxes"), listDomainMailMailboxes);
+
+// Centralized Amazon SES settings & optional domain-wise outbound routing (Admin / Super Admin)
+mailServerRouter.get("/ses/settings", adminOnly, requireFeature("mail:domains"), getMailSesSettings);
+mailServerRouter.put("/ses/settings", adminOnly, requireFeature("mail:domains"), saveMailSesSettings);
+mailServerRouter.post("/ses/test-connection", adminOnly, requireFeature("mail:domains"), testMailSesConnection);
+mailServerRouter.get("/domains/:id/ses", adminOnly, requireFeature("mail:domains"), getMailDomainSes);
+mailServerRouter.get("/domains/:id/routing", adminOnly, requireFeature("mail:domains"), getMailDomainRouting);
+mailServerRouter.post("/domains/:id/ses/setup", adminOnly, requireFeature("mail:domains"), setupMailDomainSes);
+mailServerRouter.post("/domains/:id/ses/verify", adminOnly, requireFeature("mail:domains"), verifyMailDomainSes);
+mailServerRouter.post("/domains/:id/ses/enable", adminOnly, requireFeature("mail:domains"), enableMailDomainSes);
+mailServerRouter.post("/domains/:id/ses/disable", adminOnly, requireFeature("mail:domains"), disableMailDomainSes);
 
 // Mailboxes (list is role-scoped; mutations are Admin / Super Admin)
 mailServerRouter.get("/mailboxes", listMailMailboxes);

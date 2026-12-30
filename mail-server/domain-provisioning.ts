@@ -1,5 +1,10 @@
 import { config } from "./config";
 
+/**
+ * Provisions local Rspamd DKIM keys for existing Postfix inbound/outbound signing.
+ * Amazon SES Easy DKIM identities and CNAME records are managed separately in ses.ts
+ * so enabling or disabling SES never modifies existing Postfix/Rspamd DKIM setup.
+ */
 export async function provisionDomain(domain: string, selector = "mail") {
   const url = config.DOMAIN_PROVISIONER_URL;
   const token = config.DOMAIN_PROVISIONER_TOKEN;
