@@ -27,6 +27,7 @@ const schema = z.object({
   RETENTION_INTERVAL_MINUTES: z.coerce.number().min(5).default(60),
   SES_EVENT_SECRET: z.string().optional(),
   SES_SNS_TOPIC_ARN: z.string().optional(),
+  MAIL_SES_ENCRYPTION_KEY: z.string().optional(),
   CRM_IDENTITY_SECRET: z.string().optional(),
 });
 

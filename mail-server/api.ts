@@ -7,9 +7,18 @@ import { connect as netConnect } from "node:net";
 import { config } from "./config";
 import { pool } from "./db";
 import { presign, checkS3, deleteObject, getObjectBuffer } from "./s3";
-import { sendMail } from "./outbound";
+import { sendMail, invalidateSesTransportCache, testSesSmtpConnection } from "./outbound";
 import { provisionDomain } from "./domain-provisioning";
 import { writeAudit } from "./audit";
+import {
+  disableDomainSes,
+  getDomainSesStatus,
+  getGlobalSesStatus,
+  saveGlobalSesConfig,
+  setupDomainSesIdentity,
+  validateAndEnableDomainSes,
+  verifyDomainSesIdentity,
+} from "./ses";
 
 const emailSchema = z.string().email().transform((v) => v.toLowerCase());
 const uuidSchema = z.string().uuid();
@@ -435,6 +444,139 @@ export async function startApi() {
     if (!rowCount) return reply.code(404).send({ error: "domain not found" });
     await audit(req, "domain.disabled", "domain", id, body);
     return { ok: true, status: "disabled" };
+  });
+
+  // ── Centralized Amazon SES Settings & Optional Domain-Wise Outbound Routing ──
+  app.get("/v1/ses/settings", async (req) => {
+    actorFor(req);
+    return getGlobalSesStatus();
+  });
+
+  app.put("/v1/ses/settings", async (req) => {
+    const actor = actorFor(req);
+    const body = z.object({
+      awsRegion: z.string().trim().min(4).max(32),
+      smtpUsername: z.string().trim().max(512).optional(),
+      smtpPassword: z.string().max(1024).optional(),
+    }).parse(req.body);
+    const status = await saveGlobalSesConfig({
+      awsRegion: body.awsRegion,
+      ...(body.smtpUsername !== undefined ? { smtpUsername: body.smtpUsername } : {}),
+      ...(body.smtpPassword !== undefined ? { smtpPassword: body.smtpPassword } : {}),
+      actorId: actor.id,
+    });
+    invalidateSesTransportCache();
+    // Never log SMTP username or password in audit details.
+    await audit(req, "ses.settings_updated", "ses_settings", "1", {
+      awsRegion: status.awsRegion,
+      credentialsUpdated: Boolean(body.smtpUsername && body.smtpPassword),
+      credentialsConfigured: status.credentialsConfigured,
+      configVersion: status.configVersion,
+    });
+    return status;
+  });
+
+  app.post("/v1/ses/test-connection", async (req, reply) => {
+    actorFor(req);
+    const result = await testSesSmtpConnection();
+    await audit(req, "ses.connection_tested", "ses_settings", "1", {
+      ok: result.ok,
+      smtpHost: result.smtpHost,
+      error: result.error ?? null,
+    });
+    if (!result.ok) {
+      return reply.code(502).send(result);
+    }
+    return result;
+  });
+
+  app.get("/v1/domains/:id/ses", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const status = await getDomainSesStatus(id);
+    if (!status) return reply.code(404).send({ error: "domain not found" });
+    return status;
+  });
+
+  app.get("/v1/domains/:id/routing", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const status = await getDomainSesStatus(id);
+    if (!status) return reply.code(404).send({ error: "domain not found" });
+    return {
+      domainId: status.domainId,
+      domain: status.domain,
+      outboundMode: status.outboundMode,
+      identityStatus: status.identityStatus,
+      dkimStatus: status.dkimStatus,
+      canEnableSes: status.canEnableSes,
+      enableBlockers: status.enableBlockers,
+      globalSesConfigured: status.globalSesConfigured,
+    };
+  });
+
+  app.post("/v1/domains/:id/ses/setup", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const { rows } = await pool.query<{ domain: string }>("SELECT domain FROM domains WHERE id=$1", [id]);
+    if (!rows[0]) return reply.code(404).send({ error: "domain not found" });
+    const result = await setupDomainSesIdentity(id, rows[0].domain);
+    await audit(req, "ses.domain_identity_setup", "domain", id, {
+      domain: rows[0].domain,
+      identityStatus: result.identityStatus,
+      dkimStatus: result.dkimStatus,
+      dkimTokenCount: result.dkimTokens.length,
+    });
+    const full = await getDomainSesStatus(id);
+    return full ?? result;
+  });
+
+  app.post("/v1/domains/:id/ses/verify", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const { rows } = await pool.query<{ domain: string }>("SELECT domain FROM domains WHERE id=$1", [id]);
+    if (!rows[0]) return reply.code(404).send({ error: "domain not found" });
+    const result = await verifyDomainSesIdentity(id, rows[0].domain);
+    await audit(req, "ses.domain_identity_verified", "domain", id, {
+      domain: rows[0].domain,
+      identityExists: result.identityExists,
+      identityStatus: result.identityStatus,
+      dkimStatus: result.dkimStatus,
+    });
+    const full = await getDomainSesStatus(id);
+    return full ?? result;
+  });
+
+  app.post("/v1/domains/:id/ses/enable", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const { rows } = await pool.query<{ domain: string }>("SELECT domain FROM domains WHERE id=$1", [id]);
+    if (!rows[0]) return reply.code(404).send({ error: "domain not found" });
+    const result = await validateAndEnableDomainSes(id, rows[0].domain);
+    await audit(req, result.enabled ? "ses.domain_enabled" : "ses.domain_enable_blocked", "domain", id, {
+      domain: rows[0].domain,
+      enabled: result.enabled,
+      blockers: result.blockers,
+    });
+    if (!result.enabled) {
+      return reply.code(409).send({
+        error: result.blockers[0] ?? "Cannot enable Amazon SES for this domain yet.",
+        blockers: result.blockers,
+        outboundMode: "POSTFIX",
+      });
+    }
+    const full = await getDomainSesStatus(id);
+    return { ok: true, outboundMode: "SES", status: full };
+  });
+
+  app.post("/v1/domains/:id/ses/disable", async (req, reply) => {
+    actorFor(req);
+    const { id } = z.object({ id: uuidSchema }).parse(req.params);
+    const ok = await disableDomainSes(id);
+    if (!ok) return reply.code(404).send({ error: "domain not found" });
+    await audit(req, "ses.domain_disabled", "domain", id, { outboundMode: "POSTFIX" });
+    const full = await getDomainSesStatus(id);
+    return { ok: true, outboundMode: "POSTFIX", status: full };
   });
 
   // Mailboxes

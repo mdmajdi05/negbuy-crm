@@ -246,6 +246,144 @@ export async function getMailDomainReadiness(req: AuthedRequest, res: Response, 
   }
 }
 
+// ── Centralized Amazon SES Settings & Domain-Wise Outbound Routing ────────────
+export async function getMailSesSettings(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/ses/settings", { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function saveMailSesSettings(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const body = (req.body ?? {}) as {
+      awsRegion?: string;
+      smtpUsername?: string;
+      smtpPassword?: string;
+    };
+    const data = await mailApiFetch(
+      "/v1/ses/settings",
+      {
+        method: "PUT",
+        body: {
+          awsRegion: body.awsRegion,
+          ...(body.smtpUsername ? { smtpUsername: body.smtpUsername } : {}),
+          ...(body.smtpPassword ? { smtpPassword: body.smtpPassword } : {}),
+        },
+      },
+      getActor(req),
+    );
+    // Audit without ever logging SMTP username or password.
+    await recordAuditLog(req, {
+      action: "mail.ses_settings_updated",
+      targetType: "mail_ses_settings",
+      details: {
+        awsRegion: body.awsRegion ?? null,
+        credentialsUpdated: Boolean(body.smtpUsername && body.smtpPassword),
+      },
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function testMailSesConnection(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/ses/test-connection", { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_connection_tested",
+      targetType: "mail_ses_settings",
+      details: { ok: true },
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailDomainSes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/ses`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function getMailDomainRouting(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/routing`, { method: "GET" }, getActor(req));
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function setupMailDomainSes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/ses/setup`, { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_domain_setup",
+      targetType: "mail_domain",
+      targetId: String(req.params.id),
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function verifyMailDomainSes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/ses/verify`, { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_domain_verified",
+      targetType: "mail_domain",
+      targetId: String(req.params.id),
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function enableMailDomainSes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/ses/enable`, { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_domain_enabled",
+      targetType: "mail_domain",
+      targetId: String(req.params.id),
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function disableMailDomainSes(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const id = encodeURIComponent(String(req.params.id));
+    const data = await mailApiFetch(`/v1/domains/${id}/ses/disable`, { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_domain_disabled",
+      targetType: "mail_domain",
+      targetId: String(req.params.id),
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
 // ── Mailboxes ─────────────────────────────────────────────────────────────────
 export async function listMailMailboxes(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
