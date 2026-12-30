@@ -139,11 +139,17 @@ function createInMemoryHarness() {
   const s3Deleted: string[] = [];
 
   const origQuery = pool.query.bind(pool);
-  (pool as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount: number }> }).query = async (
+  const origConnect = pool.connect.bind(pool);
+  let txEvents: string[] = [];
+  const queryHandler = async (
     sql: string,
     params: unknown[] = [],
   ) => {
     const q = sql.replace(/\s+/g, " ").trim();
+    if (q === "BEGIN" || q === "COMMIT" || q === "ROLLBACK") {
+      txEvents.push(q);
+      return { rows: [], rowCount: 0 };
+    }
 
     if (q.startsWith("SELECT aws_region, smtp_username_hint")) {
       return { rows: [{ ...sesSettings }], rowCount: 1 };
@@ -256,7 +262,7 @@ function createInMemoryHarness() {
     }
     if (q.startsWith("UPDATE domains SET outbound_mode = 'SES'")) {
       const d = domains.get(String(params[0]));
-      if (!d) return { rows: [], rowCount: 0 };
+      if (!d || !d.active || d.status !== "active") return { rows: [], rowCount: 0 };
       d.outbound_mode = "SES";
       d.ses_setup_error = null;
       return { rows: [], rowCount: 1 };
@@ -274,6 +280,11 @@ function createInMemoryHarness() {
     }
     throw new Error(`Unexpected SQL in test harness: ${q}`);
   };
+  (pool as unknown as { query: typeof queryHandler }).query = queryHandler;
+  (pool as unknown as { connect: () => Promise<{ query: typeof queryHandler; release: () => void }> }).connect = async () => ({
+    query: queryHandler,
+    release() {},
+  });
 
   // Stub S3 put/delete via S3Client.send so no network calls occur.
   const origSend = s3Mod.s3.send.bind(s3Mod.s3);
@@ -298,8 +309,10 @@ function createInMemoryHarness() {
     insertedMessages,
     s3Objects,
     s3Deleted,
+    txEvents,
     restore() {
       (pool as unknown as { query: typeof pool.query }).query = origQuery;
+      (pool as unknown as { connect: typeof pool.connect }).connect = origConnect;
       (s3Mod.s3 as unknown as { send: typeof s3Mod.s3.send }).send = origSend;
       sesMod.setSesClientFactoryForTests(undefined);
       outboundMod.setTransportsForTests(undefined);
@@ -422,6 +435,7 @@ test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cac
     // 4 & 5. Setup SES domain identity on evaflux.com — creates once, retrieves 3 real DKIM CNAMEs, preserves MX.
     const setup1 = await sesMod.setupDomainSesIdentity("dom-evaflux", "evaflux.com");
     assert.equal(createCalls, 1);
+    assert.ok(h.txEvents.includes("BEGIN") && h.txEvents.includes("COMMIT"), "setup must run inside a DB transaction");
     assert.equal(setup1.dkimRecords.length, 3);
     assert.equal(setup1.dkimRecords[0]?.host, "tok1abc._domainkey.evaflux.com");
     assert.equal(setup1.dkimRecords[0]?.value, "tok1abc.dkim.amazonses.com");

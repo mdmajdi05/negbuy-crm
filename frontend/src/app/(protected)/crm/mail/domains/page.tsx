@@ -100,6 +100,7 @@ export default function MailDomainsPage() {
   } | null>(null);
   const [sesDisableTargetId, setSesDisableTargetId] = useState<string | null>(null);
   const [sesRegion, setSesRegion] = useState("");
+  const [sesRegionInitialized, setSesRegionInitialized] = useState(false);
   const [sesSmtpUser, setSesSmtpUser] = useState("");
   const [sesSmtpPass, setSesSmtpPass] = useState("");
 
@@ -123,10 +124,11 @@ export default function MailDomainsPage() {
   } = useGetMailDomainSesQuery(activeDomain?.id ?? "", { skip: !admin || !activeDomain?.id });
 
   useEffect(() => {
-    if (sesSettings?.awsRegion && !sesRegion) {
+    if (sesSettings?.awsRegion && !sesRegionInitialized) {
       setSesRegion(sesSettings.awsRegion);
+      setSesRegionInitialized(true);
     }
-  }, [sesSettings?.awsRegion, sesRegion]);
+  }, [sesSettings?.awsRegion, sesRegionInitialized]);
 
   const { data: dnsData, refetch: refetchDns, isFetching: loadingDns } = useGetMailDomainDnsQuery(
     activeDomain?.id ?? "",
@@ -271,8 +273,8 @@ export default function MailDomainsPage() {
 
   const handleSaveSesSettings = async () => {
     const cleanRegion = sesRegion.trim().toLowerCase();
-    if (!cleanRegion) {
-      toast.error("Enter an AWS region, e.g. us-east-1 or ap-south-1");
+    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(cleanRegion)) {
+      toast.error("Enter a valid AWS region, e.g. us-east-1 or ap-south-1");
       return;
     }
     const hasUser = Boolean(sesSmtpUser.trim());
@@ -856,13 +858,15 @@ export default function MailDomainsPage() {
                               <button
                                 type="button"
                                 title="Delete DNS record"
-                                onClick={() =>
+                                onClick={() => {
+                                  const recordId = r.id;
+                                  if (!recordId) return;
                                   setDeleteDnsTarget({
                                     domainId: activeDomain.id,
-                                    recordId: r.id!,
+                                    recordId,
                                     label: `${type} ${r.host}`,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -916,8 +920,11 @@ export default function MailDomainsPage() {
       >
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Domain</label>
+            <label htmlFor="add-domain-name" className="mb-1 block text-xs font-semibold text-slate-700">
+              Domain
+            </label>
             <input
+              id="add-domain-name"
               value={newDomain}
               onChange={(e) => setNewDomain(e.target.value)}
               placeholder="evaflux.com"
@@ -925,8 +932,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">DKIM Selector</label>
+            <label htmlFor="add-domain-selector" className="mb-1 block text-xs font-semibold text-slate-700">
+              DKIM Selector
+            </label>
             <input
+              id="add-domain-selector"
               value={newSelector}
               onChange={(e) => setNewSelector(e.target.value)}
               placeholder="mail"
@@ -954,8 +964,11 @@ export default function MailDomainsPage() {
       >
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Record Type</label>
+            <label htmlFor="dns-record-type" className="mb-1 block text-xs font-semibold text-slate-700">
+              Record Type
+            </label>
             <select
+              id="dns-record-type"
               value={dnsType}
               onChange={(e) => setDnsType(e.target.value as "CNAME" | "TXT" | "MX" | "A")}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
@@ -967,8 +980,11 @@ export default function MailDomainsPage() {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Host / Name</label>
+            <label htmlFor="dns-record-host" className="mb-1 block text-xs font-semibold text-slate-700">
+              Host / Name
+            </label>
             <input
+              id="dns-record-host"
               value={dnsHost}
               onChange={(e) => setDnsHost(e.target.value)}
               placeholder="token._domainkey.example.com"
@@ -976,8 +992,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Value / Target</label>
+            <label htmlFor="dns-record-value" className="mb-1 block text-xs font-semibold text-slate-700">
+              Value / Target
+            </label>
             <input
+              id="dns-record-value"
               value={dnsValue}
               onChange={(e) => setDnsValue(e.target.value)}
               placeholder="token.dkim.amazonses.com"
@@ -985,8 +1004,11 @@ export default function MailDomainsPage() {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Purpose</label>
+            <label htmlFor="dns-record-purpose" className="mb-1 block text-xs font-semibold text-slate-700">
+              Purpose
+            </label>
             <input
+              id="dns-record-purpose"
               value={dnsPurpose}
               onChange={(e) => setDnsPurpose(e.target.value)}
               placeholder="SES DKIM 1"

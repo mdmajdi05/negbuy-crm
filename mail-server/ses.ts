@@ -385,8 +385,28 @@ export async function recordSesConnectionTest(ok: boolean, errorMessage?: string
   );
 }
 
+type Queryable = {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+
+async function withDbTransaction<T>(fn: (client: Queryable) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client as unknown as Queryable);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 // ── Domain Identity Creation, Verification & Record Persistence ──────────────
 async function syncSesDkimDnsRecords(
+  client: Queryable,
   domainId: string,
   domain: string,
   tokens: string[],
@@ -396,7 +416,7 @@ async function syncSesDkimDnsRecords(
   const dbStatus = dkimStatus === "verified" ? "found" : dkimStatus === "failed" ? "error" : "pending";
   for (const r of records) {
     // Only touches source='ses' CNAME records; never overwrites MX/A/SPF/Rspamd-DKIM/DMARC records.
-    await pool.query(
+    await client.query(
       `INSERT INTO domain_dns_records (domain_id, record_type, host, value, purpose, source, required, last_status, checked_at)
        VALUES ($1, 'CNAME', $2, $3, $4, 'ses', false, $5, now())
        ON CONFLICT (domain_id, record_type, host, value)
@@ -436,20 +456,21 @@ export async function setupDomainSesIdentity(domainId: string, domain: string): 
     const dkimStatus = mapAwsStatus(identity.dkimStatus);
     const tokens = identity.dkimTokens.slice(0, 3);
 
-    await pool.query(
-      `UPDATE domains
-       SET ses_identity_status = $2,
-           ses_dkim_status = $3,
-           ses_dkim_tokens = $4,
-           ses_identity_created_at = CASE WHEN $5::boolean OR ses_identity_created_at IS NULL THEN now() ELSE ses_identity_created_at END,
-           ses_last_verified_at = now(),
-           ses_setup_error = NULL,
-           updated_at = now()
-       WHERE id = $1`,
-      [domainId, identityStatus, dkimStatus, tokens, createdNow],
-    );
-
-    const dkimRecords = await syncSesDkimDnsRecords(domainId, cleanDomain, tokens, dkimStatus);
+    const dkimRecords = await withDbTransaction(async (client) => {
+      await client.query(
+        `UPDATE domains
+         SET ses_identity_status = $2,
+             ses_dkim_status = $3,
+             ses_dkim_tokens = $4,
+             ses_identity_created_at = CASE WHEN $5::boolean OR ses_identity_created_at IS NULL THEN now() ELSE ses_identity_created_at END,
+             ses_last_verified_at = now(),
+             ses_setup_error = NULL,
+             updated_at = now()
+         WHERE id = $1`,
+        [domainId, identityStatus, dkimStatus, tokens, createdNow],
+      );
+      return syncSesDkimDnsRecords(client, domainId, cleanDomain, tokens, dkimStatus);
+    });
 
     return {
       domain: cleanDomain,
@@ -512,20 +533,21 @@ export async function verifyDomainSesIdentity(domainId: string, domain: string):
     const dkimStatus = mapAwsStatus(identity.dkimStatus);
     const tokens = identity.dkimTokens.slice(0, 3);
 
-    await pool.query(
-      `UPDATE domains
-       SET ses_identity_status = $2,
-           ses_dkim_status = $3,
-           ses_dkim_tokens = $4,
-           ses_identity_created_at = COALESCE(ses_identity_created_at, now()),
-           ses_last_verified_at = now(),
-           ses_setup_error = NULL,
-           updated_at = now()
-       WHERE id = $1`,
-      [domainId, identityStatus, dkimStatus, tokens],
-    );
-
-    const dkimRecords = await syncSesDkimDnsRecords(domainId, cleanDomain, tokens, dkimStatus);
+    const dkimRecords = await withDbTransaction(async (client) => {
+      await client.query(
+        `UPDATE domains
+         SET ses_identity_status = $2,
+             ses_dkim_status = $3,
+             ses_dkim_tokens = $4,
+             ses_identity_created_at = COALESCE(ses_identity_created_at, now()),
+             ses_last_verified_at = now(),
+             ses_setup_error = NULL,
+             updated_at = now()
+         WHERE id = $1`,
+        [domainId, identityStatus, dkimStatus, tokens],
+      );
+      return syncSesDkimDnsRecords(client, domainId, cleanDomain, tokens, dkimStatus);
+    });
 
     return {
       domain: cleanDomain,
@@ -711,10 +733,18 @@ export async function validateAndEnableDomainSes(domainId: string, domain: strin
     return { enabled: false as const, outboundMode: "POSTFIX" as const, blockers };
   }
 
-  await pool.query(
-    `UPDATE domains SET outbound_mode = 'SES', ses_setup_error = NULL, updated_at = now() WHERE id = $1`,
+  const { rowCount } = await pool.query(
+    `UPDATE domains SET outbound_mode = 'SES', ses_setup_error = NULL, updated_at = now()
+     WHERE id = $1 AND active = true AND status = 'active'`,
     [domainId],
   );
+  if (!rowCount) {
+    return {
+      enabled: false as const,
+      outboundMode: "POSTFIX" as const,
+      blockers: ["Domain became inactive before SES could be enabled."],
+    };
+  }
   return { enabled: true as const, outboundMode: "SES" as const, blockers: [] as string[], identity: liveInfo };
 }
 
