@@ -220,23 +220,33 @@ export interface Task {
 export interface CrmDashboardFilters {
   websiteId?: string;
   department?: Department | "";
+  teamId?: string;
+  sourceType?: string;
   from?: string;
   to?: string;
 }
 
 export interface CrmDashboardStats {
   totalLeads: number;
+  totalEmailEnquiries: number;
   totalEnquiries: number;
+  totalIncomingEmails: number | null;
   totalTeams: number;
   salesTeams: number;
   purchaseTeams: number;
-  unassignedEmails: number;
-  validEmails: number;
-  spamEmails: number;
+  unassignedEmails: number | null;
+  validEmails: number | null;
+  spamEmails: number | null;
+  pendingReplies: number | null;
   openTasks: number;
   dailyVolume: Array<{ date: string; leads: number; enquiries: number }>;
   leadsByStatus: Array<{ status: LeadStatus; count: number }>;
   volumeByWebsite: Array<{ websiteId: string; domain: string; count: number }>;
+  mailServerStatus?: {
+    configured: boolean;
+    available: boolean;
+    error: string | null;
+  };
 }
 
 export interface Website {

@@ -74,13 +74,19 @@ export const ERP_MODULES: ErpModuleDefinition[] = [
           {
             label: "Emails",
             href: "/crm/emails",
-            icon: "mail",
+            icon: "inbox",
             permission: "crm:emails:read",
           },
           {
             label: "Leads",
-            href: "/crm/emails?category=LEAD",
+            href: "/crm/leads",
             icon: "user-check",
+            permission: "crm:emails:read",
+          },
+          {
+            label: "Email Enquiries",
+            href: "/crm/leads?sourceType=EMAIL_ENQUIRY",
+            icon: "mail",
             permission: "crm:emails:read",
           },
         ],
@@ -125,16 +131,10 @@ export const ERP_MODULES: ErpModuleDefinition[] = [
       },
       {
         label: "Mail Server",
-        href: "/crm/mail",
+        href: "/crm/mail/health",
         icon: "server",
-        permission: "crm:emails:read",
+        roles: ["SUPER_ADMIN", "ADMIN"],
         children: [
-          {
-            label: "Unified Inbox",
-            href: "/crm/mail",
-            icon: "inbox",
-            permission: "crm:emails:read",
-          },
           {
             label: "Health & Setup",
             href: "/crm/mail/health",
@@ -154,6 +154,18 @@ export const ERP_MODULES: ErpModuleDefinition[] = [
             roles: ["SUPER_ADMIN", "ADMIN"],
           },
           {
+            label: "Domain Routing",
+            href: "/crm/mail/domains#routing",
+            icon: "share-2",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
+            label: "Amazon SES",
+            href: "/crm/mail/domains#ses",
+            icon: "shield",
+            roles: ["SUPER_ADMIN", "ADMIN"],
+          },
+          {
             label: "Retention & Cleanup",
             href: "/crm/mail/retention",
             icon: "clock",
@@ -169,11 +181,10 @@ export const ERP_MODULES: ErpModuleDefinition[] = [
       },
       {
         label: "Leads & APIs",
-        href: "/crm/leads",
-        icon: "user-check",
+        href: "/crm/leads/integrations",
+        icon: "share-2",
         permission: "crm:emails:read",
         children: [
-          { label: "All Leads", href: "/crm/leads", icon: "user-check", permission: "crm:emails:read" },
           { label: "Role Dashboard", href: "/crm/role-dashboard", icon: "layout-dashboard", permission: "crm:dashboard:read" },
           { label: "API Integrations", href: "/crm/leads/integrations", icon: "share-2", roles: ["SUPER_ADMIN", "ADMIN"] },
           { label: "Submission Logs", href: "/crm/leads/logs", icon: "activity", roles: ["SUPER_ADMIN", "ADMIN"] },

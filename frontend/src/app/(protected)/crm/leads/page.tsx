@@ -2,7 +2,8 @@
 
 import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -21,19 +22,25 @@ import { isSuperAdmin } from "@/lib/permissions";
 import { useToast } from "@/lib/useToast";
 
 const SOURCE_TYPES = [
-  "WEBSITE_FORM", "MANUAL", "EXTERNAL_API", "CSV_IMPORT", "GOOGLE_ADS", "LINKEDIN", "REFERRAL", "OTHER",
+  "WEBSITE_FORM", "EMAIL_ENQUIRY", "MANUAL", "EXTERNAL_API", "CSV_IMPORT", "GOOGLE_ADS", "LINKEDIN", "REFERRAL", "OTHER",
 ];
 
-export default function AllLeadsPage() {
+function AllLeadsInner() {
   const { data: me } = useGetMeQuery();
+  const searchParams = useSearchParams();
   const toast = useToast();
   const superAdmin = isSuperAdmin(me);
 
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
-  const [sourceType, setSourceType] = useState("");
+  const [sourceType, setSourceType] = useState(searchParams.get("sourceType") ?? "");
   const [websiteId, setWebsiteId] = useState("");
   const [utmCampaign, setUtmCampaign] = useState("");
+
+  useEffect(() => {
+    const param = searchParams.get("sourceType") ?? "";
+    setSourceType(param);
+  }, [searchParams]);
   const [addOpen, setAddOpen] = useState(false);
   const [selected, setSelected] = useState<LeadItem | null>(null);
 
@@ -281,5 +288,13 @@ export default function AllLeadsPage() {
         )}
       </Modal>
     </div>
+  );
+}
+
+export default function AllLeadsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading leads…</div>}>
+      <AllLeadsInner />
+    </Suspense>
   );
 }

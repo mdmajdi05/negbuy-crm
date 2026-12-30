@@ -203,6 +203,18 @@ export interface MailMessageDetail extends MailMessageListItem {
   attachments: MailAttachment[];
 }
 
+export interface MailCrmMeta {
+  mailMessageId: string;
+  mailboxAddress: string;
+  domain: string;
+  department: "SALES" | "PURCHASE" | null;
+  assignedTeamId: string | null;
+  assignedTeamName: string | null;
+  assignedUserId: string | null;
+  assignedUserName: string | null;
+  convertedLeadId: string | null;
+}
+
 export interface MailAttachmentInput {
   filename: string;
   contentBase64: string;
@@ -520,6 +532,45 @@ export const mailApi = baseApi.injectEndpoints({
       query: (id) => ({ url: `/mail/messages/${id}`, method: "GET" }),
       providesTags: (_res, _err, id) => [{ type: "MailMessage", id }],
     }),
+    getMailMessageMetaMap: builder.query<{ meta: Record<string, MailCrmMeta> }, string[]>({
+      query: (ids) => ({
+        url: "/mail/messages/meta",
+        method: "GET",
+        params: { ids: ids.join(",") },
+      }),
+      providesTags: ["MailMessage"],
+    }),
+    updateMailMessageCrmMeta: builder.mutation<
+      MailCrmMeta,
+      {
+        id: string;
+        assignedTeamId?: string | null;
+        assignedUserId?: string | null;
+        department?: "SALES" | "PURCHASE" | null;
+      }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/mail/messages/${id}/crm-meta`,
+        method: "PATCH",
+        data: body,
+      }),
+      invalidatesTags: ["MailMessage", "Dashboard"],
+    }),
+    convertMailMessageToLead: builder.mutation<
+      { lead: { id: string; status: string; sourceType: string }; alreadyConverted: boolean; engine: string },
+      {
+        id: string;
+        department?: "SALES" | "PURCHASE";
+        priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+      }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/mail/messages/${id}/convert-to-lead`,
+        method: "POST",
+        data: body,
+      }),
+      invalidatesTags: ["MailMessage", "Lead", "Dashboard"],
+    }),
     updateMailMessage: builder.mutation<
       { ok: boolean },
       { id: string; isRead?: boolean; folder?: MailFolder }
@@ -716,6 +767,9 @@ export const {
   useSyncMailboxesWithCrmMutation,
   useGetMailMessagesQuery,
   useGetMailMessageDetailQuery,
+  useGetMailMessageMetaMapQuery,
+  useUpdateMailMessageCrmMetaMutation,
+  useConvertMailMessageToLeadMutation,
   useUpdateMailMessageMutation,
   useSendMailMutation,
   useReplyMailMutation,
