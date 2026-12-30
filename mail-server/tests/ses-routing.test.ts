@@ -528,7 +528,91 @@ test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cac
     assert.equal(sentViaPostfix.length, postfixCountBeforeFail + 1);
     assert.equal(h.domains.get("dom-evaflux")?.ses_identity_status, "verified");
     assert.equal(h.sesSettings.credentials_configured, true);
+
+    // Forwarded message with references + attachment respects per-domain route (POSTFIX when disabled)
+    const rFwd = await outboundMod.sendMail({
+      from: "sales@evaflux.com",
+      to: ["colleague@example.com"],
+      subject: "Fwd: Quote",
+      text: "FYI\n\n---------- Forwarded message ----------\nQuote body",
+      html: "<div>FYI</div><hr><p>Quote body</p>",
+      references: ["<orig@example.com>"],
+      attachments: [
+        {
+          filename: "spec.pdf",
+          contentType: "application/pdf",
+          contentBase64: Buffer.from("%PDF-1.4-mock").toString("base64"),
+        },
+      ],
+    });
+    assert.equal(rFwd.outboundMode, "POSTFIX");
+    const lastPostfixRaw = sentViaPostfix[sentViaPostfix.length - 1]!.raw.toString("utf8");
+    assert.ok(lastPostfixRaw.includes("References: <orig@example.com>"));
+    assert.ok(lastPostfixRaw.includes("spec.pdf"));
   } finally {
     h.restore();
+  }
+});
+
+test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guards", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fs = require("node:fs") as typeof import("node:fs");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require("node:path") as typeof import("node:path");
+  const root = path.resolve(__dirname, "..");
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+    scripts: { migrate: string };
+  };
+  const idx001 = pkg.scripts.migrate.indexOf("migrations/001_crm_mail_features.sql");
+  const idx002 = pkg.scripts.migrate.indexOf("migrations/002_domain_ses_routing.sql");
+  assert.ok(idx001 >= 0, "migrate must run 001_crm_mail_features.sql");
+  assert.ok(idx002 > idx001, "migrate must run 002_domain_ses_routing.sql strictly AFTER 001");
+  assert.ok(pkg.scripts.migrate.includes("ON_ERROR_STOP=1"));
+
+  const m1 = fs.readFileSync(path.join(root, "migrations/001_crm_mail_features.sql"), "utf8");
+  assert.ok(!m1.includes("outbound_mode"), "migration 001 must remain untouched");
+
+  const m2 = fs.readFileSync(path.join(root, "migrations/002_domain_ses_routing.sql"), "utf8");
+  assert.ok(m2.includes("DEFAULT 'POSTFIX'"), "migration 002 must default domains to POSTFIX");
+  assert.ok(m2.includes("ADD COLUMN IF NOT EXISTS outbound_mode"));
+  assert.ok(m2.includes("CREATE TABLE IF NOT EXISTS ses_settings"));
+  assert.ok(m2.includes("ON CONFLICT (id) DO NOTHING"));
+  assert.ok(m2.includes("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ses_settings TO mailapp"));
+
+  const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
+  assert.ok(dockerfile.includes("COPY --chown=node:node migrations ./migrations"));
+
+  const apiSrc = fs.readFileSync(path.join(root, "api.ts"), "utf8");
+  const sesRoutes = [
+    'app.get("/v1/ses/settings"',
+    'app.put("/v1/ses/settings"',
+    'app.post("/v1/ses/test-connection"',
+    'app.get("/v1/domains/:id/ses"',
+    'app.get("/v1/domains/:id/routing"',
+    'app.post("/v1/domains/:id/ses/setup"',
+    'app.post("/v1/domains/:id/ses/verify"',
+    'app.post("/v1/domains/:id/ses/enable"',
+    'app.post("/v1/domains/:id/ses/disable"',
+  ];
+  for (const route of sesRoutes) {
+    const idx = apiSrc.indexOf(route);
+    assert.ok(idx >= 0, `Missing route: ${route}`);
+    assert.ok(apiSrc.slice(idx, idx + 220).includes("actorFor(req)"), `Missing admin actorFor(req): ${route}`);
+  }
+
+  const crmRoutes = fs.readFileSync(path.resolve(root, "../backend/src/routes/crm/mailServer.routes.ts"), "utf8");
+  assert.ok(crmRoutes.includes('requireRole("SUPER_ADMIN", "ADMIN")'));
+  for (const p of [
+    "/ses/settings",
+    "/ses/test-connection",
+    "/domains/:id/ses",
+    "/domains/:id/routing",
+    "/domains/:id/ses/setup",
+    "/domains/:id/ses/verify",
+    "/domains/:id/ses/enable",
+    "/domains/:id/ses/disable",
+  ]) {
+    assert.ok(crmRoutes.includes(p), `Missing CRM proxy route: ${p}`);
   }
 });

@@ -136,7 +136,9 @@ cd mail-server
 cp .env.example .env && chmod 600 .env
 # Apply SQL once on initial DB setup (separate DB from CRM PostgreSQL!):
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql
+npm run migrate
+# (Runs migrations/001_crm_mail_features.sql then migrations/002_domain_ses_routing.sql in order.)
+# Add MAIL_SES_ENCRYPTION_KEY (openssl rand -hex 32) to mail-server/.env if enabling optional domain-wise Amazon SES.
 docker compose -f docker-compose.yml up -d --build
 curl -fsS http://127.0.0.1:3000/healthz
 ```

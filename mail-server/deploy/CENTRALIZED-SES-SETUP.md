@@ -33,7 +33,14 @@ Without `MAIL_SES_ENCRYPTION_KEY`, the Mail Server still operates normally on Po
 
 ## 3. Database Migration
 
-Apply **only after** `schema.sql` and `migrations/001_crm_mail_features.sql` (do **not** modify migration `001`):
+`npm run migrate` now runs **both** idempotent migrations automatically in exact order (`001_crm_mail_features.sql` → `002_domain_ses_routing.sql`), and `deploy/deploy.sh` invokes `npm run migrate` automatically during deployment:
+
+```bash
+cd mail-server
+npm run migrate
+```
+
+Or run migration `002` manually (only **after** `schema.sql` and `001_crm_mail_features.sql`; do **not** modify migration `001`):
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f mail-server/migrations/002_domain_ses_routing.sql
@@ -43,6 +50,8 @@ This migration is **idempotent** and:
 - Adds `outbound_mode` (default `'POSTFIX'`), `ses_identity_status`, `ses_dkim_status`, `ses_dkim_tokens`, `ses_identity_created_at`, `ses_last_verified_at`, and `ses_setup_error` to `domains`.
 - Creates the singleton `ses_settings` table for encrypted global SES SMTP credentials and connection health.
 - Grants `SELECT, INSERT, UPDATE, DELETE` on `ses_settings` to `mailapp` when that role exists.
+
+> **Legacy CRM email scope:** The separate `backend/src/services/mailer.ts` module powers only the legacy `/crm/emails` Gmail IMAP/SMTP workflow (`SMTP_HOST` / `SMTP_USER` / `APP_PASSWORD`). It is intentionally independent of the standalone Mail Server (`mail-server/outbound.ts`) and does not participate in centralized domain-wise SES routing.
 
 ---
 
