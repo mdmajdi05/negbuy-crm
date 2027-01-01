@@ -229,7 +229,7 @@ export interface CrmDashboardFilters {
 export interface CrmDashboardStats {
   totalLeads: number;
   totalEmailEnquiries: number;
-  totalEnquiries: number;
+  totalEnquiries: number | null;
   totalIncomingEmails: number | null;
   totalTeams: number;
   salesTeams: number;

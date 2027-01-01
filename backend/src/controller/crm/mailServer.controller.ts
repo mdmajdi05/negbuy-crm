@@ -698,6 +698,13 @@ export async function getMailMessageMetaMap(req: AuthedRequest, res: Response, n
 
 export async function updateMailMessageCrmMeta(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
+    if (req.user?.role === "MEMBER") {
+      res.status(403).json({
+        error: { code: "FORBIDDEN", message: "Members cannot assign or reassign emails" },
+      });
+      return;
+    }
+
     const rawId = String(req.params.id);
     const id = encodeURIComponent(rawId);
     const allowed = await getScopedMailboxAddresses(req);
@@ -720,6 +727,27 @@ export async function updateMailMessageCrmMeta(req: AuthedRequest, res: Response
       assignedUserId?: string | null;
       department?: "SALES" | "PURCHASE" | null;
     };
+
+    if (req.user?.role === "TEAM_LEADER") {
+      const ledTeams = await Team.find({ leaderId: req.user._id }).select("_id memberIds").lean();
+      const allowedTeamIds = new Set(ledTeams.map((t) => String(t._id)));
+      const allowedUserIds = new Set<string>([String(req.user._id)]);
+      for (const t of ledTeams) {
+        for (const mId of (t.memberIds as unknown[]) ?? []) allowedUserIds.add(String(mId));
+      }
+      if (body.assignedTeamId && !allowedTeamIds.has(String(body.assignedTeamId))) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You can only assign emails to teams you lead" },
+        });
+        return;
+      }
+      if (body.assignedUserId && !allowedUserIds.has(String(body.assignedUserId))) {
+        res.status(403).json({
+          error: { code: "FORBIDDEN", message: "You can only assign emails to members of your team" },
+        });
+        return;
+      }
+    }
 
     const setFields: Record<string, unknown> = {
       mailboxAddress,
@@ -852,14 +880,33 @@ export async function convertMailMessageToLead(req: AuthedRequest, res: Response
             ? "PURCHASE"
             : "SALES";
 
+    const canSpecifyAssignee =
+      req.user?.role === "SUPER_ADMIN" ||
+      req.user?.role === "ADMIN" ||
+      req.user?.role === "TEAM_LEADER";
+    let requestedTeamId = canSpecifyAssignee ? body.assignedTeamId : undefined;
+    let requestedUserId = canSpecifyAssignee ? body.assignedUserId : undefined;
+
+    if (req.user?.role === "TEAM_LEADER" && (requestedTeamId || requestedUserId)) {
+      const ledTeams = await Team.find({ leaderId: req.user._id }).select("_id memberIds").lean();
+      const allowedTeamIds = new Set(ledTeams.map((t) => String(t._id)));
+      const allowedUserIds = new Set<string>([String(req.user._id)]);
+      for (const t of ledTeams) {
+        for (const mId of (t.memberIds as unknown[]) ?? []) allowedUserIds.add(String(mId));
+      }
+      if (requestedTeamId && !allowedTeamIds.has(String(requestedTeamId))) requestedTeamId = undefined;
+      if (requestedUserId && !allowedUserIds.has(String(requestedUserId))) requestedUserId = undefined;
+    }
+
     const assignedTeamId =
-      body.assignedTeamId ??
+      requestedTeamId ??
       (existingMeta?.assignedTeamId ? String(existingMeta.assignedTeamId) : null) ??
       (inferredDept === "PURCHASE"
         ? (site?.purchaseTeamId ? String(site.purchaseTeamId) : null)
         : (site?.salesTeamId ? String(site.salesTeamId) : null));
     const assignedUserId =
-      body.assignedUserId ??
+      requestedUserId ??
+      (req.user?.role === "MEMBER" ? String(req.user._id) : null) ??
       (existingMeta?.assignedUserId ? String(existingMeta.assignedUserId) : null) ??
       (inferredDept === "PURCHASE"
         ? (site?.purchaseLeaderId ? String(site.purchaseLeaderId) : null)
@@ -872,52 +919,71 @@ export async function convertMailMessageToLead(req: AuthedRequest, res: Response
       ? msg.received_at
       : new Date().toISOString();
 
-    const created = await repo.create({
-      name: contactName,
-      email: senderEmail,
-      subject,
-      message: messageBody,
-      status: "NEW",
-      priority: body.priority ?? "MEDIUM",
-      department: inferredDept,
-      sourceType: "EMAIL_ENQUIRY",
-      websiteId: site ? String(site._id) : null,
-      websiteDomain: domain || null,
-      websiteName: site ? String(site.name ?? site.domain) : domain || null,
-      formName: mailboxAddress || "Email Inbox",
-      submissionId: submissionKey,
-      assignedTeamId,
-      assignedUserId,
-      customFields: {
-        mailMessageId: rawId,
-        sourceMailbox: mailboxAddress,
-        sourceDomain: domain,
-      },
-      firstTouch: {
+    let created;
+    try {
+      created = await repo.create({
+        name: contactName,
+        email: senderEmail,
+        subject,
+        message: messageBody,
+        status: "NEW",
+        priority: body.priority ?? "MEDIUM",
+        department: inferredDept,
         sourceType: "EMAIL_ENQUIRY",
+        websiteId: site ? String(site._id) : null,
         websiteDomain: domain || null,
-        formName: mailboxAddress || null,
-        capturedAt: receivedAt,
-      },
-      lastTouch: {
-        sourceType: "EMAIL_ENQUIRY",
-        websiteDomain: domain || null,
-        formName: mailboxAddress || null,
-        capturedAt: receivedAt,
-      },
-      submittedAt: receivedAt,
-      statusHistory: [
-        {
-          previousStatus: null,
-          newStatus: "NEW",
-          changedById: String(req.user?._id ?? ""),
-          changedByName: String(req.user?.name ?? "Agent"),
-          reason: `Converted from email received in ${mailboxAddress}`,
-          source: "manual",
-          changedAt: new Date().toISOString(),
+        websiteName: site ? String(site.name ?? site.domain) : domain || null,
+        formName: mailboxAddress || "Email Inbox",
+        submissionId: submissionKey,
+        assignedTeamId,
+        assignedUserId,
+        customFields: {
+          mailMessageId: rawId,
+          sourceMailbox: mailboxAddress,
+          sourceDomain: domain,
         },
-      ],
-    });
+        firstTouch: {
+          sourceType: "EMAIL_ENQUIRY",
+          websiteDomain: domain || null,
+          formName: mailboxAddress || null,
+          capturedAt: receivedAt,
+        },
+        lastTouch: {
+          sourceType: "EMAIL_ENQUIRY",
+          websiteDomain: domain || null,
+          formName: mailboxAddress || null,
+          capturedAt: receivedAt,
+        },
+        submittedAt: receivedAt,
+        statusHistory: [
+          {
+            previousStatus: null,
+            newStatus: "NEW",
+            changedById: String(req.user?._id ?? ""),
+            changedByName: String(req.user?.name ?? "Agent"),
+            reason: `Converted from email received in ${mailboxAddress}`,
+            source: "manual",
+            changedAt: new Date().toISOString(),
+          },
+        ],
+      });
+    } catch (createErr) {
+      const code = (createErr as { code?: number | string })?.code;
+      if (code === 11000 || code === "23505") {
+        const winner = await Lead.findOne({ submissionId: submissionKey }).lean();
+        if (winner) {
+          const winnerId = String(winner._id);
+          await MailMeta.findOneAndUpdate(
+            { mailMessageId: rawId },
+            { $set: { mailboxAddress, domain, convertedLeadId: winnerId, updatedBy: String(req.user?._id ?? "") } },
+            { upsert: true },
+          );
+          res.json({ data: { lead: winner, alreadyConverted: true, engine: repo.engine } });
+          return;
+        }
+      }
+      throw createErr;
+    }
 
     await MailMeta.findOneAndUpdate(
       { mailMessageId: rawId },

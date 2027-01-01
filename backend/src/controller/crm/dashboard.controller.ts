@@ -253,10 +253,17 @@ export async function getCrmDashboard(req: AuthedRequest, res: Response) {
       const actor = { id: String(req.user._id), role: mapCrmRoleToMailRole(req.user.role) };
       let allowedMailboxes: Set<string> | null = null;
       if (!isAdmin) {
-        const deptFilter: Record<string, unknown> = { isActive: true };
-        if (req.user.department) deptFilter.department = req.user.department;
-        const rows = await Mailbox.find(deptFilter).select("address").lean();
-        allowedMailboxes = new Set(rows.map((r) => String(r.address).toLowerCase()));
+        if (!req.user.department) {
+          allowedMailboxes = new Set();
+        } else {
+          const rows = await Mailbox.find({
+            isActive: true,
+            department: req.user.department,
+          })
+            .select("address")
+            .lean();
+          allowedMailboxes = new Set(rows.map((r) => String(r.address).toLowerCase()));
+        }
       }
 
       const mbQuery = new URLSearchParams();
@@ -369,12 +376,15 @@ export async function getCrmDashboard(req: AuthedRequest, res: Response) {
     count: stageBuckets[status],
   }));
 
-  // Volume by website/domain (merged from Mail Server + CRM Leads + legacy Email)
+  // Volume by website/domain (merged without double-counting converted EMAIL_ENQUIRY leads)
   const websiteStatsMap = new Map<string, { websiteId: string; domain: string; count: number }>();
   for (const w of websites) {
     const norm = String(w.domain).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
     const legacyCount = legacyEmails.filter((e) => String(e.websiteId) === String(w._id)).length;
-    const leadCount = leads.filter((l) => String(l.websiteId ?? "") === String(w._id) || String(l.websiteDomain ?? "").toLowerCase() === norm).length;
+    const leadCount = leads.filter((l) => {
+      if (mailServerStatus.available && l.sourceType === "EMAIL_ENQUIRY") return false;
+      return String(l.websiteId ?? "") === String(w._id) || String(l.websiteDomain ?? "").toLowerCase() === norm;
+    }).length;
     const mailCount = mailByDomain.get(norm) ?? 0;
     websiteStatsMap.set(norm, {
       websiteId: String(w._id),
@@ -419,7 +429,8 @@ export async function getCrmDashboard(req: AuthedRequest, res: Response) {
     data: {
       totalLeads: leadsResult.total + legacyLeadsCount,
       totalEmailEnquiries: emailEnquiryLeadsCount + legacyEnquiriesCount,
-      totalEnquiries: (mailTotalIncoming ?? 0) + legacyEnquiriesCount,
+      totalEnquiries:
+        mailTotalIncoming !== null ? mailTotalIncoming + legacyEnquiriesCount : null,
       totalIncomingEmails: mailTotalIncoming,
       totalTeams: teams.length,
       salesTeams: teams.filter((t) => t.department === "SALES").length,

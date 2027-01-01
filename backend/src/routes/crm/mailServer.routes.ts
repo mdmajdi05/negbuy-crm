@@ -101,7 +101,7 @@ mailServerRouter.get("/messages", requireFeature("mail:inbox"), listMailMessages
 mailServerRouter.get("/messages/meta", requireFeature("mail:inbox"), getMailMessageMetaMap);
 mailServerRouter.get("/messages/:id", requireFeature("mail:inbox"), getMailMessage);
 mailServerRouter.patch("/messages/:id", requireFeature("mail:status"), updateMailMessage);
-mailServerRouter.patch("/messages/:id/crm-meta", requireFeature("mail:status"), updateMailMessageCrmMeta);
+mailServerRouter.patch("/messages/:id/crm-meta", requireRole("SUPER_ADMIN", "ADMIN", "TEAM_LEADER"), requireFeature("mail:status"), updateMailMessageCrmMeta);
 mailServerRouter.post("/messages/:id/convert-to-lead", requireFeature("mail:inbox"), convertMailMessageToLead);
 mailServerRouter.post("/send", requireFeature("mail:compose"), sendMailMessage);
 mailServerRouter.post("/messages/:id/reply", requireFeature("mail:reply"), replyMailMessage);
