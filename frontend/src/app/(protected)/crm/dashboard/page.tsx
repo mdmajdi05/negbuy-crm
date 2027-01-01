@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { EmptyState, ErrorState } from "@/components/ui/States";
 import { useGetMeQuery } from "@/features/auth/authApi";
-import { useGetCrmDashboardQuery, useGetCrmWebsitesQuery } from "@/features/crm/crmApi";
+import { useGetCrmDashboardQuery, useGetCrmWebsitesQuery, useGetTeamsQuery } from "@/features/crm/crmApi";
 import { hasModuleAccess } from "@/lib/permissions";
 import type { ApiError, Department, LeadStatus } from "@/types/api";
 
@@ -44,7 +44,7 @@ function KpiCard({
   tone = "slate",
 }: {
   label: string;
-  value: number;
+  value: number | null;
   subtitle?: string;
   icon: ReactNode;
   href?: string;
@@ -65,7 +65,7 @@ function KpiCard({
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</p>
           <p className="mt-2.5 text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {value.toLocaleString()}
+            {value === null ? "—" : value.toLocaleString()}
           </p>
         </div>
         <div
@@ -246,14 +246,19 @@ export default function CrmDashboardPage() {
   const { data: me } = useGetMeQuery();
   const [websiteId, setWebsiteId] = useState("");
   const [department, setDepartment] = useState<Department | "">("");
+  const [teamId, setTeamId] = useState("");
+  const [sourceType, setSourceType] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 
   const { data: websites = [] } = useGetCrmWebsitesQuery();
+  const { data: teams = [] } = useGetTeamsQuery();
   const { data, isLoading, isError, error, refetch } = useGetCrmDashboardQuery(
     {
       websiteId: websiteId || undefined,
       department: department || undefined,
+      teamId: teamId || undefined,
+      sourceType: sourceType || undefined,
       from: from || undefined,
       to: to || undefined,
     },
@@ -269,13 +274,13 @@ export default function CrmDashboardPage() {
     return <AccessDenied />;
   }
 
-  const hasFilters = Boolean(websiteId || department || from || to);
+  const hasFilters = Boolean(websiteId || department || teamId || sourceType || from || to);
   const totalWebsiteVolume = Math.max(
     1,
     data?.volumeByWebsite.reduce((sum, w) => sum + w.count, 0) ?? 1,
   );
-
-  const totalInbound = Math.max(1, (data?.totalLeads ?? 0) + (data?.totalEnquiries ?? 0));
+  const mailUnavailable = Boolean(data?.mailServerStatus && !data.mailServerStatus.available);
+  const totalInbound = Math.max(1, data?.totalIncomingEmails ?? data?.totalEnquiries ?? 0);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
@@ -299,7 +304,7 @@ export default function CrmDashboardPage() {
               View Emails
             </Button>
           </Link>
-          <Link href="/crm/emails?category=LEAD">
+          <Link href="/crm/leads">
             <Button size="sm">
               <TrendingUp className="h-4 w-4" />
               View Leads
@@ -320,6 +325,8 @@ export default function CrmDashboardPage() {
               onClick={() => {
                 setWebsiteId("");
                 setDepartment("");
+                setTeamId("");
+                setSourceType("");
                 setFrom("");
                 setTo("");
               }}
@@ -330,7 +337,7 @@ export default function CrmDashboardPage() {
             </button>
           )}
         </div>
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <Select
             label="Website domain"
             value={websiteId}
@@ -348,6 +355,28 @@ export default function CrmDashboardPage() {
               { label: "All departments", value: "" },
               { label: "Sales", value: "SALES" },
               { label: "Purchase", value: "PURCHASE" },
+            ]}
+          />
+          <Select
+            label="Team"
+            value={teamId}
+            onChange={(e) => setTeamId(e.target.value)}
+            options={[
+              { label: "All teams", value: "" },
+              ...teams.map((t) => ({ label: t.name, value: t.id })),
+            ]}
+          />
+          <Select
+            label="Lead source"
+            value={sourceType}
+            onChange={(e) => setSourceType(e.target.value)}
+            options={[
+              { label: "All sources", value: "" },
+              { label: "Website Form", value: "WEBSITE_FORM" },
+              { label: "Email Enquiry", value: "EMAIL_ENQUIRY" },
+              { label: "Manual Entry", value: "MANUAL" },
+              { label: "External API", value: "EXTERNAL_API" },
+              { label: "Referral", value: "REFERRAL" },
             ]}
           />
           <Input label="From" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -368,22 +397,87 @@ export default function CrmDashboardPage() {
         <EmptyState title="No dashboard data available" />
       ) : (
         <>
+          {mailUnavailable && (
+            <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div className="flex-1">
+                <p className="font-semibold">Mail Server metrics unavailable</p>
+                <p className="mt-0.5 text-xs">
+                  {data.mailServerStatus?.error ??
+                    "Live email counters could not be loaded. Showing — instead of zero."}
+                </p>
+              </div>
+              <Link href="/crm/mail/health">
+                <Button size="sm" variant="outline">
+                  Health &amp; Setup
+                </Button>
+              </Link>
+            </div>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="Total Leads"
               value={data.totalLeads}
-              subtitle="Converted or manual leads"
-              href="/crm/emails?category=LEAD"
+              subtitle="All CRM & converted leads"
+              href="/crm/leads"
               tone="blue"
               icon={<TrendingUp className="h-5 w-5" />}
             />
             <KpiCard
-              label="Total Enquiries"
-              value={data.totalEnquiries}
-              subtitle="Inbound website & mail enquiries"
-              href="/crm/emails"
+              label="Email Enquiries"
+              value={data.totalEmailEnquiries}
+              subtitle="Leads converted from email"
+              href="/crm/leads?sourceType=EMAIL_ENQUIRY"
               tone="indigo"
               icon={<Mail className="h-5 w-5" />}
+            />
+            <KpiCard
+              label="Incoming Emails"
+              value={data.totalIncomingEmails}
+              subtitle={mailUnavailable ? "Mail Server unreachable" : "Live Mail Server inbox"}
+              href="/crm/emails"
+              tone="emerald"
+              icon={<Inbox className="h-5 w-5" />}
+            />
+            <KpiCard
+              label="Pending Replies"
+              value={data.pendingReplies}
+              subtitle={mailUnavailable ? "Mail Server unreachable" : "Unread / awaiting reply"}
+              href="/crm/emails"
+              tone="amber"
+              icon={<ClipboardList className="h-5 w-5" />}
+            />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <KpiCard
+              label="Unassigned Emails"
+              value={data.unassignedEmails}
+              subtitle={
+                data.unassignedEmails === null
+                  ? "Mail Server unreachable"
+                  : `${Math.round((data.unassignedEmails / totalInbound) * 100)}% awaiting routing`
+              }
+              href="/crm/emails"
+              tone="slate"
+              icon={<Inbox className="h-5 w-5" />}
+            />
+            <KpiCard
+              label="Valid Emails"
+              value={data.validEmails}
+              subtitle={data.validEmails === null ? "Mail Server unreachable" : "Non-spam inbox"}
+              href="/crm/emails"
+              tone="emerald"
+              icon={<CheckCircle2 className="h-5 w-5" />}
+            />
+            <KpiCard
+              label="Spam Filtered"
+              value={data.spamEmails}
+              subtitle={data.spamEmails === null ? "Mail Server unreachable" : "Filtered spam folder"}
+              href="/crm/emails?folder=spam"
+              tone="rose"
+              icon={<ShieldAlert className="h-5 w-5" />}
             />
             <KpiCard
               label="Active Teams"
@@ -396,37 +490,10 @@ export default function CrmDashboardPage() {
             <KpiCard
               label="Open Tasks"
               value={data.openTasks}
-              subtitle="Pending team follow-ups"
+              subtitle="Pending follow-ups"
               href="/crm/tasks"
               tone="amber"
               icon={<ClipboardList className="h-5 w-5" />}
-            />
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            <KpiCard
-              label="Unassigned Emails"
-              value={data.unassignedEmails}
-              subtitle={`${Math.round((data.unassignedEmails / totalInbound) * 100)}% awaiting routing`}
-              href="/crm/emails"
-              tone="slate"
-              icon={<Inbox className="h-5 w-5" />}
-            />
-            <KpiCard
-              label="Valid Emails"
-              value={data.validEmails}
-              subtitle={`${Math.round((data.validEmails / totalInbound) * 100)}% verified enquiries`}
-              href="/crm/emails?label=VALID"
-              tone="emerald"
-              icon={<CheckCircle2 className="h-5 w-5" />}
-            />
-            <KpiCard
-              label="Spam Filtered"
-              value={data.spamEmails}
-              subtitle={`${Math.round((data.spamEmails / totalInbound) * 100)}% marked as spam`}
-              href="/crm/emails?label=SPAM"
-              tone="rose"
-              icon={<ShieldAlert className="h-5 w-5" />}
             />
           </div>
 

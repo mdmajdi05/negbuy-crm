@@ -3,6 +3,7 @@ import {
   activateMailDomain,
   addMailDomainDns,
   addMailProtectedSender,
+  convertMailMessageToLead,
   createMailDomain,
   createMailMailbox,
   deleteMailDomainDns,
@@ -18,6 +19,7 @@ import {
   getMailDomainRouting,
   getMailDomainSes,
   getMailMessage,
+  getMailMessageMetaMap,
   getMailReadiness,
   getMailRetention,
   getMailSesSettings,
@@ -45,6 +47,7 @@ import {
   testMailSesConnection,
   updateMailMailbox,
   updateMailMessage,
+  updateMailMessageCrmMeta,
   updateMailRetention,
   verifyMailDomainDns,
   verifyMailDomainSes,
@@ -95,8 +98,11 @@ mailServerRouter.patch("/mailboxes/:id", adminOnly, requireFeature("mail:mailbox
 
 // Messages (role-scoped + feature-checked for all CRM users with mailbox access)
 mailServerRouter.get("/messages", requireFeature("mail:inbox"), listMailMessages);
+mailServerRouter.get("/messages/meta", requireFeature("mail:inbox"), getMailMessageMetaMap);
 mailServerRouter.get("/messages/:id", requireFeature("mail:inbox"), getMailMessage);
 mailServerRouter.patch("/messages/:id", requireFeature("mail:status"), updateMailMessage);
+mailServerRouter.patch("/messages/:id/crm-meta", requireRole("SUPER_ADMIN", "ADMIN", "TEAM_LEADER"), requireFeature("mail:status"), updateMailMessageCrmMeta);
+mailServerRouter.post("/messages/:id/convert-to-lead", requireFeature("mail:inbox"), convertMailMessageToLead);
 mailServerRouter.post("/send", requireFeature("mail:compose"), sendMailMessage);
 mailServerRouter.post("/messages/:id/reply", requireFeature("mail:reply"), replyMailMessage);
 mailServerRouter.post("/messages/:id/forward", requireFeature("mail:forward"), forwardMailMessage);

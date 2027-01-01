@@ -403,6 +403,7 @@ export default function MailDomainsPage() {
       )}
 
       {/* Centralized Global Amazon SES Settings */}
+      <div id="ses" className="scroll-mt-20">
       <Card className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -519,6 +520,7 @@ export default function MailDomainsPage() {
           </div>
         </div>
       </Card>
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-12">
         <Card className="p-0 lg:col-span-4 overflow-hidden">
@@ -632,7 +634,7 @@ export default function MailDomainsPage() {
               </div>
 
               {/* Domain-Wise Amazon SES Identity & Outbound Routing */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div id="routing" className="scroll-mt-20 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">

@@ -2,6 +2,7 @@ import mongoose, { Schema } from "mongoose";
 
 export const LEAD_SOURCE_TYPES = [
   "WEBSITE_FORM",
+  "EMAIL_ENQUIRY",
   "MANUAL",
   "EXTERNAL_API",
   "CSV_IMPORT",

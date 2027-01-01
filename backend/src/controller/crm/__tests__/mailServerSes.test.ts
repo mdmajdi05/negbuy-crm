@@ -51,3 +51,28 @@ test("Legacy CRM Gmail mailer.ts stays isolated from Mail Server SES client", ()
   assert.ok(!mailerSrc.includes("mailServerClient"));
   assert.ok(!mailerSrc.includes("ses"));
 });
+
+test("Unified Email-Leads integration routes and MailMeta overlay are wired without duplicating email bodies", () => {
+  const routesSrc = fs.readFileSync(
+    path.join(backendRoot, "src/routes/crm/mailServer.routes.ts"),
+    "utf8",
+  );
+  assert.ok(routesSrc.includes('mailServerRouter.get("/messages/meta"'));
+  assert.ok(routesSrc.includes('mailServerRouter.patch("/messages/:id/crm-meta"'));
+  assert.ok(routesSrc.includes('mailServerRouter.post("/messages/:id/convert-to-lead"'));
+
+  const metaModel = fs.readFileSync(
+    path.join(backendRoot, "src/models/crm/mailMeta.model.ts"),
+    "utf8",
+  );
+  assert.ok(metaModel.includes("mailMessageId"));
+  assert.ok(metaModel.includes("convertedLeadId"));
+  assert.ok(!metaModel.includes("htmlBody"));
+  assert.ok(!metaModel.includes("textBody"));
+
+  const leadModel = fs.readFileSync(
+    path.join(backendRoot, "src/models/crm/lead.model.ts"),
+    "utf8",
+  );
+  assert.ok(leadModel.includes('"EMAIL_ENQUIRY"'));
+});
