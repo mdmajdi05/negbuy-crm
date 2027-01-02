@@ -27,6 +27,7 @@ import {
   useAddMailDomainDnsMutation,
   useCreateMailDomainMutation,
   useDeleteMailDomainDnsMutation,
+  useDeleteMailSesAwsCredentialsMutation,
   useDisableMailDomainMutation,
   useDisableMailDomainSesMutation,
   useEnableMailDomainSesMutation,
@@ -36,13 +37,15 @@ import {
   useGetMailDomainsQuery,
   useGetMailSesSettingsQuery,
   useProvisionMailDomainMutation,
+  useSaveMailSesAwsCredentialsMutation,
   useSaveMailSesSettingsMutation,
   useSetupMailDomainSesMutation,
+  useTestMailSesAwsCredentialsMutation,
   useTestMailSesConnectionMutation,
   useVerifyMailDomainDnsMutation,
   useVerifyMailDomainSesMutation,
 } from "@/features/mail/mailApi";
-import { isAdminLike } from "@/lib/permissions";
+import { isAdminLike, isSuperAdmin } from "@/lib/permissions";
 import { useToast } from "@/lib/useToast";
 
 function dnsBadge(status?: string) {
@@ -81,6 +84,7 @@ export default function MailDomainsPage() {
   const { data: me } = useGetMeQuery();
   const toast = useToast();
   const admin = isAdminLike(me);
+  const superAdmin = isSuperAdmin(me);
 
   const [selectedId, setSelectedId] = useState<string>("");
   const [addOpen, setAddOpen] = useState(false);
@@ -103,6 +107,12 @@ export default function MailDomainsPage() {
   const [sesRegionInitialized, setSesRegionInitialized] = useState(false);
   const [sesSmtpUser, setSesSmtpUser] = useState("");
   const [sesSmtpPass, setSesSmtpPass] = useState("");
+  const [confirmReplaceSmtp, setConfirmReplaceSmtp] = useState(false);
+  const [awsApiRegion, setAwsApiRegion] = useState("");
+  const [awsAccessKeyId, setAwsAccessKeyId] = useState("");
+  const [awsSecretAccessKey, setAwsSecretAccessKey] = useState("");
+  const [confirmReplaceAwsApi, setConfirmReplaceAwsApi] = useState(false);
+  const [confirmDeleteAwsApi, setConfirmDeleteAwsApi] = useState(false);
 
   const {
     data: domainsData,
@@ -115,7 +125,7 @@ export default function MailDomainsPage() {
 
   const { data: sesSettings, refetch: refetchSesSettings } = useGetMailSesSettingsQuery(
     undefined,
-    { skip: !admin },
+    { skip: !superAdmin },
   );
   const {
     data: domainSes,
@@ -126,6 +136,7 @@ export default function MailDomainsPage() {
   useEffect(() => {
     if (sesSettings?.awsRegion && !sesRegionInitialized) {
       setSesRegion(sesSettings.awsRegion);
+      setAwsApiRegion(sesSettings.awsRegion);
       setSesRegionInitialized(true);
     }
   }, [sesSettings?.awsRegion, sesRegionInitialized]);
@@ -147,6 +158,9 @@ export default function MailDomainsPage() {
   const [disableDomain, { isLoading: disabling }] = useDisableMailDomainMutation();
   const [saveSesSettings, { isLoading: savingSes }] = useSaveMailSesSettingsMutation();
   const [testSesConnection, { isLoading: testingSes }] = useTestMailSesConnectionMutation();
+  const [saveAwsApiCreds, { isLoading: savingAwsApi }] = useSaveMailSesAwsCredentialsMutation();
+  const [testAwsApiCreds, { isLoading: testingAwsApi }] = useTestMailSesAwsCredentialsMutation();
+  const [deleteAwsApiCreds, { isLoading: deletingAwsApi }] = useDeleteMailSesAwsCredentialsMutation();
   const [setupDomainSes, { isLoading: settingUpSes }] = useSetupMailDomainSesMutation();
   const [verifyDomainSes, { isLoading: verifyingSes }] = useVerifyMailDomainSesMutation();
   const [enableDomainSes, { isLoading: enablingSes }] = useEnableMailDomainSesMutation();
@@ -271,18 +285,10 @@ export default function MailDomainsPage() {
     }
   };
 
-  const handleSaveSesSettings = async () => {
+  const executeSaveSesSettings = async () => {
     const cleanRegion = sesRegion.trim().toLowerCase();
-    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(cleanRegion)) {
-      toast.error("Enter a valid AWS region, e.g. us-east-1 or ap-south-1");
-      return;
-    }
     const hasUser = Boolean(sesSmtpUser.trim());
     const hasPass = Boolean(sesSmtpPass);
-    if (hasUser !== hasPass) {
-      toast.error("Enter both SES SMTP username and password together");
-      return;
-    }
     try {
       await saveSesSettings({
         awsRegion: cleanRegion,
@@ -291,12 +297,34 @@ export default function MailDomainsPage() {
       // Never retain plaintext credentials in component state after saving.
       setSesSmtpUser("");
       setSesSmtpPass("");
-      toast.success("Global Amazon SES settings saved", `Region: ${cleanRegion}`);
+      setAwsApiRegion(cleanRegion);
+      setConfirmReplaceSmtp(false);
+      toast.success("Global Amazon SES SMTP settings saved", `Region: ${cleanRegion}`);
       void refetchSesSettings();
       if (activeDomain?.id) void refetchDomainSes();
     } catch (err) {
-      toast.error("Failed to save SES settings", (err as { message?: string })?.message);
+      setConfirmReplaceSmtp(false);
+      toast.error("Failed to save SES SMTP settings", (err as { message?: string })?.message);
     }
+  };
+
+  const handleSaveSesSettings = async () => {
+    const cleanRegion = sesRegion.trim().toLowerCase();
+    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(cleanRegion)) {
+      toast.error("Enter a valid AWS region, e.g. ap-south-1 or us-east-1");
+      return;
+    }
+    const hasUser = Boolean(sesSmtpUser.trim());
+    const hasPass = Boolean(sesSmtpPass);
+    if (hasUser !== hasPass) {
+      toast.error("Enter both SES SMTP username and password together");
+      return;
+    }
+    if (hasUser && hasPass && sesSettings?.credentialsConfigured) {
+      setConfirmReplaceSmtp(true);
+      return;
+    }
+    await executeSaveSesSettings();
   };
 
   const handleTestSesConnection = async () => {
@@ -307,6 +335,86 @@ export default function MailDomainsPage() {
     } catch (err) {
       toast.error("SES SMTP connection test failed", (err as { message?: string })?.message);
       void refetchSesSettings();
+    }
+  };
+
+  const executeSaveAwsApiCreds = async () => {
+    const cleanRegion = (awsApiRegion || sesRegion).trim().toLowerCase();
+    const hasKeyId = Boolean(awsAccessKeyId.trim());
+    const hasSecret = Boolean(awsSecretAccessKey.trim());
+    try {
+      await saveAwsApiCreds({
+        awsRegion: cleanRegion,
+        ...(hasKeyId && hasSecret
+          ? { awsAccessKeyId: awsAccessKeyId.trim(), awsSecretAccessKey: awsSecretAccessKey.trim() }
+          : {}),
+      }).unwrap();
+      // Never retain plaintext AWS IAM credentials in component state after saving.
+      setAwsAccessKeyId("");
+      setAwsSecretAccessKey("");
+      setSesRegion(cleanRegion);
+      setConfirmReplaceAwsApi(false);
+      toast.success("AWS API configuration saved", `Region: ${cleanRegion}`);
+      void refetchSesSettings();
+      if (activeDomain?.id) void refetchDomainSes();
+    } catch (err) {
+      setConfirmReplaceAwsApi(false);
+      toast.error("Failed to save AWS API credentials", (err as { message?: string })?.message);
+    }
+  };
+
+  const handleSaveAwsApiCreds = async () => {
+    const cleanRegion = (awsApiRegion || sesRegion).trim().toLowerCase();
+    if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(cleanRegion)) {
+      toast.error("Enter a valid AWS region, e.g. ap-south-1 or us-east-1");
+      return;
+    }
+    const hasKeyId = Boolean(awsAccessKeyId.trim());
+    const hasSecret = Boolean(awsSecretAccessKey.trim());
+    if (hasKeyId !== hasSecret) {
+      toast.error("Enter both AWS Access Key ID and AWS Secret Access Key together");
+      return;
+    }
+    if (!hasKeyId && !sesSettings?.awsCredentialsConfigured) {
+      toast.error("Enter AWS Access Key ID and AWS Secret Access Key to save API credentials");
+      return;
+    }
+    if (hasKeyId && hasSecret && sesSettings?.awsCredentialsConfigured) {
+      setConfirmReplaceAwsApi(true);
+      return;
+    }
+    await executeSaveAwsApiCreds();
+  };
+
+  const handleTestAwsApiCreds = async () => {
+    try {
+      const res = await testAwsApiCreds().unwrap();
+      toast.success(
+        "AWS SES API connection healthy",
+        `Source: ${res.credentialSource === "database" ? "Encrypted DB" : "Env Fallback"} • Sending: ${res.sendingEnabled ? "Enabled" : "Disabled"}`,
+      );
+      void refetchSesSettings();
+    } catch (err) {
+      toast.error("AWS SES API connection test failed", (err as { message?: string })?.message);
+      void refetchSesSettings();
+    }
+  };
+
+  const handleDeleteAwsApiCreds = async () => {
+    try {
+      await deleteAwsApiCreds().unwrap();
+      setConfirmDeleteAwsApi(false);
+      setAwsAccessKeyId("");
+      setAwsSecretAccessKey("");
+      toast.success(
+        "Saved AWS API credentials removed",
+        "Existing SMTP settings and domain routing are unchanged.",
+      );
+      void refetchSesSettings();
+      if (activeDomain?.id) void refetchDomainSes();
+    } catch (err) {
+      setConfirmDeleteAwsApi(false);
+      toast.error("Failed to remove AWS API credentials", (err as { message?: string })?.message);
     }
   };
 
@@ -402,124 +510,310 @@ export default function MailDomainsPage() {
         </div>
       )}
 
-      {/* Centralized Global Amazon SES Settings */}
+      {/* Centralized Global Amazon SES Settings (SUPER_ADMIN only) */}
       <div id="ses" className="scroll-mt-20">
-      <Card className="space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Cloud className="h-5 w-5 text-blue-700" />
-              <h2 className="text-base font-bold text-slate-900">
-                Global Amazon SES Settings (Optional Domain-Wise Routing)
-              </h2>
+        {!superAdmin ? (
+          <Card className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm text-slate-700">
+              <Cloud className="h-5 w-5 text-blue-700 shrink-0" />
+              <div>
+                <p className="font-semibold text-slate-900">Global Amazon SES Settings</p>
+                <p className="text-xs text-slate-600">
+                  SMTP and AWS IAM API credentials are managed exclusively by{" "}
+                  <strong>Super Admin</strong>. You can still manage domain identities, DKIM
+                  verification, and POSTFIX/SES routing below.
+                </p>
+              </div>
             </div>
-            <p className="mt-1 text-xs text-slate-600">
-              One AWS account, one region, and one AES-256-GCM encrypted SMTP credential pair.
-              Existing and new domains default strictly to <strong>POSTFIX</strong> until you
-              explicitly enable SES per domain.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant={sesSettings?.encryptionKeyConfigured ? "success" : "danger"}>
-              <KeyRound className="h-3 w-3" />
-              Key: {sesSettings?.encryptionKeyConfigured ? "Configured" : "Missing"}
-            </Badge>
-            <Badge variant={sesSettings?.credentialsConfigured ? "success" : "warning"}>
-              Credentials: {sesSettings?.credentialsConfigured ? "Configured" : "Not configured"}
-            </Badge>
-            {dnsBadge(sesSettings?.connectionStatus ?? "not_configured")}
-          </div>
-        </div>
+            <Badge variant="neutral">Super Admin Only</Badge>
+          </Card>
+        ) : (
+          <Card className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Cloud className="h-5 w-5 text-blue-700" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Global Amazon SES Settings (Super Admin Only)
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Manage centralized AWS SES SMTP credentials and AWS IAM API credentials in one
+                  place. All secrets are AES-256-GCM encrypted in PostgreSQL and never returned to
+                  the browser. Existing and new domains default strictly to{" "}
+                  <strong>POSTFIX</strong> until explicitly enabled.
+                </p>
+              </div>
+              <Badge variant={sesSettings?.encryptionKeyConfigured ? "success" : "danger"}>
+                <KeyRound className="h-3 w-3" />
+                Encryption Key: {sesSettings?.encryptionKeyConfigured ? "Configured" : "Missing"}
+              </Badge>
+            </div>
 
-        <div className="grid gap-3 md:grid-cols-3">
-          <div>
-            <label htmlFor="ses-aws-region" className="mb-1 block text-xs font-semibold text-slate-700">
-              AWS Region
-            </label>
-            <input
-              id="ses-aws-region"
-              value={sesRegion}
-              onChange={(e) => setSesRegion(e.target.value)}
-              placeholder="us-east-1"
-              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
-            />
-          </div>
-          <div>
-            <label htmlFor="ses-smtp-username" className="mb-1 block text-xs font-semibold text-slate-700">
-              SES SMTP Username
-            </label>
-            <input
-              id="ses-smtp-username"
-              value={sesSmtpUser}
-              onChange={(e) => setSesSmtpUser(e.target.value)}
-              autoComplete="off"
-              placeholder={
-                sesSettings?.credentialsConfigured
-                  ? `${sesSettings.smtpUsernameHint ?? "Saved"} (leave blank to keep)`
-                  : "AKIA..."
-              }
-              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
-            />
-          </div>
-          <div>
-            <label htmlFor="ses-smtp-password" className="mb-1 block text-xs font-semibold text-slate-700">
-              SES SMTP Password
-            </label>
-            <input
-              id="ses-smtp-password"
-              type="password"
-              value={sesSmtpPass}
-              onChange={(e) => setSesSmtpPass(e.target.value)}
-              autoComplete="new-password"
-              placeholder={
-                sesSettings?.credentialsConfigured
-                  ? "•••••••• (leave blank to keep)"
-                  : "Enter SES SMTP password"
-              }
-              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
-            />
-          </div>
-        </div>
-
-        {sesSettings?.connectionError && (
-          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
-            Last connection error: {sesSettings.connectionError}
-          </p>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
-          <div className="flex flex-wrap items-center gap-3">
-            <span>
-              Endpoint:{" "}
-              <code className="font-mono text-slate-800">
-                {sesSettings?.smtpEndpointHost
-                  ? `${sesSettings.smtpEndpointHost}:${sesSettings.smtpPort}`
-                  : "not configured"}
-              </code>
-            </span>
-            <span>• Last tested: {formatDateTime(sesSettings?.lastTestedAt)}</span>
             {!sesSettings?.encryptionKeyConfigured && (
-              <span className="font-semibold text-red-700">
-                Set MAIL_SES_ENCRYPTION_KEY on Mail Server to store SMTP credentials.
-              </span>
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-900">
+                Set <code className="font-mono">MAIL_SES_ENCRYPTION_KEY</code> on the Mail Server
+                before saving SMTP or AWS API credentials.
+              </p>
             )}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={handleTestSesConnection}
-              loading={testingSes}
-              disabled={!sesSettings?.credentialsConfigured}
-            >
-              Test Connection
-            </Button>
-            <Button size="sm" onClick={handleSaveSesSettings} loading={savingSes}>
-              Save Configuration
-            </Button>
-          </div>
-        </div>
-      </Card>
+
+            {/* Section A: SMTP Configuration */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">A. SMTP Configuration</h3>
+                  <p className="text-xs text-slate-600">
+                    Used for sending outbound email when a domain is routed through Amazon SES.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant={sesSettings?.credentialsConfigured ? "success" : "warning"}>
+                    {sesSettings?.credentialsConfigured ? "Configured" : "Not configured"}
+                  </Badge>
+                  {dnsBadge(sesSettings?.connectionStatus ?? "not_configured")}
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <label htmlFor="ses-aws-region" className="mb-1 block text-xs font-semibold text-slate-700">
+                    AWS Region
+                  </label>
+                  <input
+                    id="ses-aws-region"
+                    value={sesRegion}
+                    onChange={(e) => setSesRegion(e.target.value)}
+                    placeholder="ap-south-1"
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ses-smtp-host" className="mb-1 block text-xs font-semibold text-slate-700">
+                    SMTP Host
+                  </label>
+                  <input
+                    id="ses-smtp-host"
+                    readOnly
+                    value={
+                      sesRegion.trim()
+                        ? `email-smtp.${sesRegion.trim().toLowerCase()}.amazonaws.com`
+                        : (sesSettings?.smtpEndpointHost ?? "Not configured")
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm font-mono text-slate-700"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="ses-smtp-port" className="mb-1 block text-xs font-semibold text-slate-700">
+                      SMTP Port
+                    </label>
+                    <input
+                      id="ses-smtp-port"
+                      readOnly
+                      value={String(sesSettings?.smtpPort ?? 587)}
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm font-mono text-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ses-smtp-enc" className="mb-1 block text-xs font-semibold text-slate-700">
+                      Encryption
+                    </label>
+                    <input
+                      id="ses-smtp-enc"
+                      readOnly
+                      value={sesSettings?.smtpEncryption ?? "STARTTLS"}
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm font-mono text-slate-700"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <div>
+                  <label htmlFor="ses-smtp-username" className="mb-1 block text-xs font-semibold text-slate-700">
+                    SES SMTP Username
+                  </label>
+                  <input
+                    id="ses-smtp-username"
+                    value={sesSmtpUser}
+                    onChange={(e) => setSesSmtpUser(e.target.value)}
+                    autoComplete="off"
+                    placeholder={
+                      sesSettings?.credentialsConfigured
+                        ? `${sesSettings.smtpUsernameHint ?? "Saved"} (leave blank to keep)`
+                        : "Enter SES SMTP username"
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ses-smtp-password" className="mb-1 block text-xs font-semibold text-slate-700">
+                    SES SMTP Password
+                  </label>
+                  <input
+                    id="ses-smtp-password"
+                    type="password"
+                    value={sesSmtpPass}
+                    onChange={(e) => setSesSmtpPass(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder={
+                      sesSettings?.credentialsConfigured
+                        ? "•••••••• (leave blank to keep)"
+                        : "Enter SES SMTP password"
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              {sesSettings?.connectionError && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+                  Last SMTP error: {sesSettings.connectionError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs text-slate-600">
+                <span>Last tested: {formatDateTime(sesSettings?.lastTestedAt)}</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleTestSesConnection}
+                    loading={testingSes}
+                    disabled={!sesSettings?.credentialsConfigured}
+                  >
+                    Test SMTP Connection
+                  </Button>
+                  <Button size="sm" onClick={handleSaveSesSettings} loading={savingSes}>
+                    Save SMTP Configuration
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {/* Section B: AWS API Configuration */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">B. AWS API Configuration</h3>
+                  <p className="text-xs text-slate-600">
+                    Used for AWS SESv2 API operations (<code className="font-mono">ses:GetAccount</code>,{" "}
+                    <code className="font-mono">ses:GetEmailIdentity</code>,{" "}
+                    <code className="font-mono">ses:CreateEmailIdentity</code>). Never uses SMTP
+                    credentials.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge
+                    variant={
+                      sesSettings?.awsCredentialsConfigured
+                        ? "success"
+                        : sesSettings?.awsCredentialSource === "environment_fallback"
+                          ? "warning"
+                          : "neutral"
+                    }
+                  >
+                    {sesSettings?.awsCredentialsConfigured
+                      ? "Database (Encrypted)"
+                      : sesSettings?.awsCredentialSource === "environment_fallback"
+                        ? "Env Fallback"
+                        : "Not Configured"}
+                  </Badge>
+                  {dnsBadge(sesSettings?.awsConnectionStatus ?? "not_configured")}
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <label htmlFor="ses-api-region" className="mb-1 block text-xs font-semibold text-slate-700">
+                    AWS Region
+                  </label>
+                  <input
+                    id="ses-api-region"
+                    value={awsApiRegion}
+                    onChange={(e) => setAwsApiRegion(e.target.value)}
+                    placeholder="ap-south-1"
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ses-aws-access-key" className="mb-1 block text-xs font-semibold text-slate-700">
+                    AWS Access Key ID
+                  </label>
+                  <input
+                    id="ses-aws-access-key"
+                    value={awsAccessKeyId}
+                    onChange={(e) => setAwsAccessKeyId(e.target.value)}
+                    autoComplete="off"
+                    placeholder={
+                      sesSettings?.awsCredentialsConfigured
+                        ? `${sesSettings.awsAccessKeyHint ?? "Saved"} (leave blank to keep)`
+                        : "AKIA..."
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ses-aws-secret-key" className="mb-1 block text-xs font-semibold text-slate-700">
+                    AWS Secret Access Key
+                  </label>
+                  <input
+                    id="ses-aws-secret-key"
+                    type="password"
+                    value={awsSecretAccessKey}
+                    onChange={(e) => setAwsSecretAccessKey(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder={
+                      sesSettings?.awsCredentialsConfigured
+                        ? "•••••••• (leave blank to keep)"
+                        : "Enter AWS Secret Access Key"
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              {sesSettings?.awsLastError && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+                  Last AWS API error: {sesSettings.awsLastError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs text-slate-600">
+                <span>
+                  Last successful/attempted test: {formatDateTime(sesSettings?.awsLastTestedAt)}
+                  {sesSettings?.awsCredentialsConfigured && sesSettings?.awsAccessKeyHint
+                    ? ` • Saved key: ${sesSettings.awsAccessKeyHint}`
+                    : ""}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {sesSettings?.awsCredentialsConfigured && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setConfirmDeleteAwsApi(true)}
+                    >
+                      Remove Saved Keys
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleTestAwsApiCreds}
+                    loading={testingAwsApi}
+                  >
+                    Test AWS API Connection
+                  </Button>
+                  <Button size="sm" onClick={handleSaveAwsApiCreds} loading={savingAwsApi}>
+                    {sesSettings?.awsCredentialsConfigured
+                      ? "Update/Rotate Credentials"
+                      : "Save AWS API Configuration"}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Card>
+        )}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-12">
@@ -1052,6 +1346,36 @@ export default function MailDomainsPage() {
         message="New outgoing emails for this domain will immediately return to your existing Postfix SMTP relay. Your SES domain identity and global credentials will be preserved."
         confirmLabel="Disable SES (Use Postfix)"
         loading={disablingSes}
+      />
+
+      <ConfirmDialog
+        open={confirmReplaceSmtp}
+        onClose={() => setConfirmReplaceSmtp(false)}
+        onConfirm={executeSaveSesSettings}
+        title="Replace Existing SMTP Credentials?"
+        message="This will overwrite the currently saved encrypted SES SMTP username and password and invalidate the cached SMTP transport. Test the new connection immediately after saving."
+        confirmLabel="Replace SMTP Credentials"
+        loading={savingSes}
+      />
+
+      <ConfirmDialog
+        open={confirmReplaceAwsApi}
+        onClose={() => setConfirmReplaceAwsApi(false)}
+        onConfirm={executeSaveAwsApiCreds}
+        title="Replace / Rotate AWS API Credentials?"
+        message="This will overwrite the saved encrypted AWS Access Key ID and Secret Access Key used for SES identity setup, DKIM checks, and API connection tests. Your existing SMTP credentials and domain routing will not be changed."
+        confirmLabel="Replace AWS API Keys"
+        loading={savingAwsApi}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteAwsApi}
+        onClose={() => setConfirmDeleteAwsApi(false)}
+        onConfirm={handleDeleteAwsApiCreds}
+        title="Remove Saved AWS API Credentials?"
+        message="This deletes the encrypted AWS IAM API credentials from PostgreSQL. Existing SMTP settings, domain identities, and POSTFIX/SES routing remain untouched. If server environment fallback credentials exist, SES API calls will revert to them."
+        confirmLabel="Remove Credentials"
+        loading={deletingAwsApi}
       />
     </div>
   );

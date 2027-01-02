@@ -308,6 +308,81 @@ export async function testMailSesConnection(req: AuthedRequest, res: Response, n
     });
     res.json({ data });
   } catch (err) {
+    await recordAuditLog(req, {
+      action: "mail.ses_connection_tested",
+      targetType: "mail_ses_settings",
+      details: { ok: false },
+    }).catch(() => {});
+    handleMailError(err, res, next);
+  }
+}
+
+export async function saveMailSesAwsCredentials(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const body = (req.body ?? {}) as {
+      awsRegion?: string;
+      awsAccessKeyId?: string;
+      awsSecretAccessKey?: string;
+    };
+    const awsRegion = typeof body.awsRegion === "string" ? body.awsRegion.trim() : "";
+    const awsAccessKeyId = typeof body.awsAccessKeyId === "string" ? body.awsAccessKeyId.trim() : "";
+    const awsSecretAccessKey = typeof body.awsSecretAccessKey === "string" ? body.awsSecretAccessKey.trim() : "";
+    const data = await mailApiFetch(
+      "/v1/ses/aws-credentials",
+      {
+        method: "PUT",
+        body: {
+          ...(awsRegion ? { awsRegion } : {}),
+          ...(awsAccessKeyId ? { awsAccessKeyId } : {}),
+          ...(awsSecretAccessKey ? { awsSecretAccessKey } : {}),
+        },
+      },
+      getActor(req),
+    );
+    // Audit without ever logging AWS Access Key ID or Secret Access Key.
+    await recordAuditLog(req, {
+      action: "mail.ses_aws_credentials_updated",
+      targetType: "mail_ses_settings",
+      details: {
+        awsRegion: awsRegion || null,
+        credentialsUpdated: Boolean(awsAccessKeyId && awsSecretAccessKey),
+      },
+    });
+    res.json({ data });
+  } catch (err) {
+    handleMailError(err, res, next);
+  }
+}
+
+export async function testMailSesAwsCredentials(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/ses/aws-credentials/test", { method: "POST" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_aws_api_connection_tested",
+      targetType: "mail_ses_settings",
+      details: { ok: true },
+    });
+    res.json({ data });
+  } catch (err) {
+    await recordAuditLog(req, {
+      action: "mail.ses_aws_api_connection_tested",
+      targetType: "mail_ses_settings",
+      details: { ok: false },
+    }).catch(() => {});
+    handleMailError(err, res, next);
+  }
+}
+
+export async function deleteMailSesAwsCredentials(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mailApiFetch("/v1/ses/aws-credentials", { method: "DELETE" }, getActor(req));
+    await recordAuditLog(req, {
+      action: "mail.ses_aws_credentials_deleted",
+      targetType: "mail_ses_settings",
+      details: { removed: true },
+    });
+    res.json({ data });
+  } catch (err) {
     handleMailError(err, res, next);
   }
 }

@@ -77,7 +77,7 @@ if [[ "$INIT_DB" == "true" ]]; then
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema.sql
 fi
 
-echo "==> Applying idempotent migrations in order: 001_crm_mail_features.sql -> 002_domain_ses_routing.sql"
+echo "==> Applying idempotent migrations in order: 001_crm_mail_features.sql -> 002_domain_ses_routing.sql -> 003_ses_aws_api_credentials.sql"
 npm run migrate
 
 # 5. Install restricted root-owned DKIM provisioner helper

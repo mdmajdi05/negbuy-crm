@@ -59,6 +59,8 @@ export interface MailDomain {
   created_at?: string;
 }
 
+export type AwsCredentialSource = "database" | "environment_fallback" | "none";
+
 export interface MailSesSettings {
   encryptionKeyConfigured: boolean;
   awsRegion: string | null;
@@ -66,12 +68,31 @@ export interface MailSesSettings {
   smtpUsernameHint: string | null;
   smtpEndpointHost: string | null;
   smtpPort: number;
+  smtpEncryption?: "STARTTLS";
   connectionStatus: "not_configured" | "configured" | "healthy" | "failed";
   connectionError: string | null;
   lastTestedAt: string | null;
   configVersion: number;
+  awsCredentialsConfigured?: boolean;
+  awsAccessKeyHint?: string | null;
+  awsCredentialSource?: AwsCredentialSource;
+  awsConnectionStatus?: "not_configured" | "configured" | "healthy" | "failed";
+  awsLastTestedAt?: string | null;
+  awsLastError?: string | null;
+  awsConfigVersion?: number;
   updatedAt: string | null;
   updatedBy: string | null;
+}
+
+export interface AwsSesApiTestResult {
+  ok: boolean;
+  awsRegion: string | null;
+  credentialSource: AwsCredentialSource;
+  sendingEnabled?: boolean;
+  productionAccessEnabled?: boolean;
+  max24HourSend?: number | null;
+  testedAt: string;
+  error?: string;
 }
 
 export interface MailSesDkimRecord {
@@ -409,6 +430,21 @@ export const mailApi = baseApi.injectEndpoints({
     >({
       query: () => ({ url: "/mail/ses/test-connection", method: "POST" }),
       invalidatesTags: ["MailSes", "MailAudit"],
+    }),
+    saveMailSesAwsCredentials: builder.mutation<
+      MailSesSettings,
+      { awsRegion?: string; awsAccessKeyId?: string; awsSecretAccessKey?: string }
+    >({
+      query: (body) => ({ url: "/mail/ses/aws-credentials", method: "PUT", data: body }),
+      invalidatesTags: ["MailSes", "MailDomain", "MailAudit"],
+    }),
+    testMailSesAwsCredentials: builder.mutation<AwsSesApiTestResult, void>({
+      query: () => ({ url: "/mail/ses/aws-credentials/test", method: "POST" }),
+      invalidatesTags: ["MailSes", "MailAudit"],
+    }),
+    deleteMailSesAwsCredentials: builder.mutation<MailSesSettings, void>({
+      query: () => ({ url: "/mail/ses/aws-credentials", method: "DELETE" }),
+      invalidatesTags: ["MailSes", "MailDomain", "MailAudit"],
     }),
     getMailDomainSes: builder.query<MailDomainSesStatus, string>({
       query: (id) => ({ url: `/mail/domains/${id}/ses`, method: "GET" }),
@@ -755,6 +791,9 @@ export const {
   useGetMailSesSettingsQuery,
   useSaveMailSesSettingsMutation,
   useTestMailSesConnectionMutation,
+  useSaveMailSesAwsCredentialsMutation,
+  useTestMailSesAwsCredentialsMutation,
+  useDeleteMailSesAwsCredentialsMutation,
   useGetMailDomainSesQuery,
   useGetMailDomainRoutingQuery,
   useSetupMailDomainSesMutation,

@@ -11,15 +11,76 @@ import { sendMail, invalidateSesTransportCache, testSesSmtpConnection } from "./
 import { provisionDomain } from "./domain-provisioning";
 import { writeAudit } from "./audit";
 import {
+  deleteGlobalAwsApiConfig,
   disableDomainSes,
   getDomainSesStatus,
   getGlobalSesStatus,
   isSesEncryptionKeyConfigured,
+  saveGlobalAwsApiConfig,
   saveGlobalSesConfig,
   setupDomainSesIdentity,
+  testAwsSesApiConnection,
   validateAndEnableDomainSes,
   verifyDomainSesIdentity,
 } from "./ses";
+
+const CREDENTIAL_TEST_WINDOW_MS = 15 * 60 * 1000;
+const CREDENTIAL_TEST_MAX_PER_ACTOR = 10;
+const CREDENTIAL_TEST_MAX_GLOBAL = 20;
+const CREDENTIAL_TEST_MAP_CAP = 500;
+const credentialTestHits = new Map<string, number[]>();
+
+export function resetRateLimitsForTests() {
+  credentialTestHits.clear();
+}
+
+function pruneExpiredHits(cutoff: number) {
+  for (const [k, timestamps] of credentialTestHits.entries()) {
+    const active = timestamps.filter((t) => t > cutoff);
+    if (active.length === 0) credentialTestHits.delete(k);
+    else if (active.length !== timestamps.length) credentialTestHits.set(k, active);
+  }
+  if (credentialTestHits.size > CREDENTIAL_TEST_MAP_CAP) {
+    // Evict oldest non-global entries if somehow flooded.
+    for (const k of credentialTestHits.keys()) {
+      if (k.startsWith("global:")) continue;
+      credentialTestHits.delete(k);
+      if (credentialTestHits.size <= CREDENTIAL_TEST_MAP_CAP) break;
+    }
+  }
+}
+
+function checkBucket(key: string, max: number, now: number, cutoff: number): { allowed: boolean; retryAfterSec: number; recent: number[] } {
+  const recent = (credentialTestHits.get(key) ?? []).filter((t) => t > cutoff);
+  if (recent.length >= max) {
+    const oldest = recent[0] ?? now;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((oldest + CREDENTIAL_TEST_WINDOW_MS - now) / 1000)),
+      recent,
+    };
+  }
+  return { allowed: true, retryAfterSec: 0, recent };
+}
+
+function checkCredentialTestRateLimit(actorId: string, bucket: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - CREDENTIAL_TEST_WINDOW_MS;
+  pruneExpiredHits(cutoff);
+
+  const actorKey = `actor:${bucket}:${actorId}`;
+  const globalKey = `global:${bucket}`;
+  const actorCheck = checkBucket(actorKey, CREDENTIAL_TEST_MAX_PER_ACTOR, now, cutoff);
+  if (!actorCheck.allowed) return { allowed: false, retryAfterSec: actorCheck.retryAfterSec };
+  const globalCheck = checkBucket(globalKey, CREDENTIAL_TEST_MAX_GLOBAL, now, cutoff);
+  if (!globalCheck.allowed) return { allowed: false, retryAfterSec: globalCheck.retryAfterSec };
+
+  actorCheck.recent.push(now);
+  globalCheck.recent.push(now);
+  credentialTestHits.set(actorKey, actorCheck.recent);
+  credentialTestHits.set(globalKey, globalCheck.recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const emailSchema = z.string().email().transform((v) => v.toLowerCase());
 const uuidSchema = z.string().uuid();
@@ -457,13 +518,14 @@ export function buildApiApp(opts?: { logger?: boolean }) {
   });
 
   // ── Centralized Amazon SES Settings & Optional Domain-Wise Outbound Routing ──
+  // Credential configuration & connection tests are strictly SUPER_ADMIN only.
   app.get("/v1/ses/settings", async (req) => {
-    actorFor(req);
+    actorFor(req, ["super_admin"]);
     return getGlobalSesStatus();
   });
 
   app.put("/v1/ses/settings", async (req) => {
-    const actor = actorFor(req);
+    const actor = actorFor(req, ["super_admin"]);
     const body = z.object({
       awsRegion: z.string().trim().min(4).max(32),
       smtpUsername: z.string().trim().max(512).optional(),
@@ -487,7 +549,15 @@ export function buildApiApp(opts?: { logger?: boolean }) {
   });
 
   app.post("/v1/ses/test-connection", async (req, reply) => {
-    actorFor(req);
+    const actor = actorFor(req, ["super_admin"]);
+    const limit = checkCredentialTestRateLimit(actor.id, "smtp");
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSec));
+      return reply.code(429).send({
+        ok: false,
+        error: "Too many SMTP connection test attempts. Please try again later.",
+      });
+    }
     const result = await testSesSmtpConnection();
     await audit(req, "ses.connection_tested", "ses_settings", "1", {
       ok: result.ok,
@@ -498,6 +568,72 @@ export function buildApiApp(opts?: { logger?: boolean }) {
       return reply.code(502).send(result);
     }
     return result;
+  });
+
+  app.put("/v1/ses/aws-credentials", async (req) => {
+    const actor = actorFor(req, ["super_admin"]);
+    const body = z.object({
+      awsRegion: z.string().trim().min(4).max(32).optional(),
+      awsAccessKeyId: z.string().trim().max(256).optional(),
+      awsSecretAccessKey: z.string().max(512).optional(),
+    }).parse(req.body);
+    const before = await getGlobalSesStatus();
+    const status = await saveGlobalAwsApiConfig({
+      ...(body.awsRegion !== undefined ? { awsRegion: body.awsRegion } : {}),
+      ...(body.awsAccessKeyId !== undefined ? { awsAccessKeyId: body.awsAccessKeyId } : {}),
+      ...(body.awsSecretAccessKey !== undefined ? { awsSecretAccessKey: body.awsSecretAccessKey } : {}),
+      actorId: actor.id,
+    });
+    if (before.awsRegion !== status.awsRegion) {
+      invalidateSesTransportCache();
+    }
+    // Never log AWS Access Key ID or Secret Access Key in audit details.
+    await audit(
+      req,
+      before.awsCredentialsConfigured ? "ses.aws_credentials_rotated" : "ses.aws_credentials_saved",
+      "ses_settings",
+      "1",
+      {
+        awsRegion: status.awsRegion,
+        credentialsUpdated: Boolean(body.awsAccessKeyId && body.awsSecretAccessKey),
+        awsCredentialsConfigured: status.awsCredentialsConfigured,
+        awsConfigVersion: status.awsConfigVersion,
+      },
+    );
+    return status;
+  });
+
+  app.post("/v1/ses/aws-credentials/test", async (req, reply) => {
+    const actor = actorFor(req, ["super_admin"]);
+    const limit = checkCredentialTestRateLimit(actor.id, "aws-api");
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSec));
+      return reply.code(429).send({
+        ok: false,
+        error: "Too many AWS API connection test attempts. Please try again later.",
+      });
+    }
+    const result = await testAwsSesApiConnection();
+    await audit(req, "ses.aws_api_connection_tested", "ses_settings", "1", {
+      ok: result.ok,
+      awsRegion: result.awsRegion,
+      credentialSource: result.credentialSource,
+      error: result.error ?? null,
+    });
+    if (!result.ok) {
+      return reply.code(502).send(result);
+    }
+    return result;
+  });
+
+  app.delete("/v1/ses/aws-credentials", async (req) => {
+    const actor = actorFor(req, ["super_admin"]);
+    const status = await deleteGlobalAwsApiConfig(actor.id);
+    await audit(req, "ses.aws_credentials_deleted", "ses_settings", "1", {
+      awsCredentialsConfigured: status.awsCredentialsConfigured,
+      awsCredentialSource: status.awsCredentialSource,
+    });
+    return status;
   });
 
   app.get("/v1/domains/:id/ses", async (req, reply) => {

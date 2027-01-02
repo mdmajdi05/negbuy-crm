@@ -7,6 +7,7 @@ import {
   createMailDomain,
   createMailMailbox,
   deleteMailDomainDns,
+  deleteMailSesAwsCredentials,
   disableMailDomain,
   disableMailDomainSes,
   enableMailDomainSes,
@@ -37,6 +38,7 @@ import {
   removeMailProtectedSender,
   replyMailMessage,
   restoreMailDeletedMessage,
+  saveMailSesAwsCredentials,
   saveMailSesSettings,
   sendMailMessage,
   setupMailDomainSes,
@@ -44,6 +46,7 @@ import {
   startMailOutboundTest,
   startMailReplyTest,
   syncMailboxesWithCrm,
+  testMailSesAwsCredentials,
   testMailSesConnection,
   updateMailMailbox,
   updateMailMessage,
@@ -54,6 +57,11 @@ import {
 } from "../../controller/crm/mailServer.controller.ts";
 import { requireAuth, requireModule, requireRole } from "../../middleware/auth.ts";
 import { requireFeature } from "../../middleware/featureAuth.ts";
+import {
+  credentialTestGlobalLimiter,
+  credentialTestLimiter,
+  credentialTestUserLimiter,
+} from "../../middleware/rateLimit.ts";
 
 export const mailServerRouter = Router();
 
@@ -79,10 +87,15 @@ mailServerRouter.patch("/domains/:id", adminOnly, requireFeature("mail:domains")
 mailServerRouter.get("/domains/:id/readiness", adminOnly, requireFeature("mail:domains"), getMailDomainReadiness);
 mailServerRouter.get("/domains/:id/mailboxes", adminOnly, requireFeature("mail:mailboxes"), listDomainMailMailboxes);
 
-// Centralized Amazon SES settings & optional domain-wise outbound routing (Admin / Super Admin)
-mailServerRouter.get("/ses/settings", adminOnly, requireFeature("mail:domains"), getMailSesSettings);
-mailServerRouter.put("/ses/settings", adminOnly, requireFeature("mail:domains"), saveMailSesSettings);
-mailServerRouter.post("/ses/test-connection", adminOnly, requireFeature("mail:domains"), testMailSesConnection);
+// Centralized Amazon SES credential settings (SUPER_ADMIN ONLY + rate-limited tests)
+mailServerRouter.get("/ses/settings", superAdminOnly, requireFeature("mail:domains"), getMailSesSettings);
+mailServerRouter.put("/ses/settings", superAdminOnly, requireFeature("mail:domains"), saveMailSesSettings);
+mailServerRouter.post("/ses/test-connection", superAdminOnly, requireFeature("mail:domains"), credentialTestLimiter, credentialTestUserLimiter, credentialTestGlobalLimiter, testMailSesConnection);
+mailServerRouter.put("/ses/aws-credentials", superAdminOnly, requireFeature("mail:domains"), saveMailSesAwsCredentials);
+mailServerRouter.post("/ses/aws-credentials/test", superAdminOnly, requireFeature("mail:domains"), credentialTestLimiter, credentialTestUserLimiter, credentialTestGlobalLimiter, testMailSesAwsCredentials);
+mailServerRouter.delete("/ses/aws-credentials", superAdminOnly, requireFeature("mail:domains"), deleteMailSesAwsCredentials);
+
+// Domain-level SES identity & outbound routing (Admin / Super Admin; never exposes credentials)
 mailServerRouter.get("/domains/:id/ses", adminOnly, requireFeature("mail:domains"), getMailDomainSes);
 mailServerRouter.get("/domains/:id/routing", adminOnly, requireFeature("mail:domains"), getMailDomainRouting);
 mailServerRouter.post("/domains/:id/ses/setup", adminOnly, requireFeature("mail:domains"), setupMailDomainSes);
