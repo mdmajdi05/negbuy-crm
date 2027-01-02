@@ -44,6 +44,14 @@ type SesSettingsState = {
   connection_error: string | null;
   last_tested_at: Date | null;
   config_version: number;
+  aws_access_key_id_encrypted: string | null;
+  aws_secret_access_key_encrypted: string | null;
+  aws_access_key_hint: string | null;
+  aws_credentials_configured: boolean;
+  aws_connection_status: "not_configured" | "configured" | "healthy" | "failed";
+  aws_last_tested_at: Date | null;
+  aws_last_error: string | null;
+  aws_config_version: number;
   updated_at: Date;
   updated_by: string | null;
 };
@@ -115,6 +123,14 @@ function createInMemoryHarness() {
     connection_error: null,
     last_tested_at: null,
     config_version: 1,
+    aws_access_key_id_encrypted: null,
+    aws_secret_access_key_encrypted: null,
+    aws_access_key_hint: null,
+    aws_credentials_configured: false,
+    aws_connection_status: "not_configured",
+    aws_last_tested_at: null,
+    aws_last_error: null,
+    aws_config_version: 1,
     updated_at: new Date(),
     updated_by: null,
   };
@@ -160,6 +176,52 @@ function createInMemoryHarness() {
     }
     if (q.startsWith("SELECT aws_region, smtp_username_encrypted, smtp_password_encrypted, credentials_configured")) {
       return { rows: [{ ...sesSettings }], rowCount: 1 };
+    }
+    if (q.startsWith("SELECT aws_region, aws_access_key_id_encrypted")) {
+      return { rows: [{ ...sesSettings }], rowCount: 1 };
+    }
+    if (q.startsWith("SELECT aws_credentials_configured, aws_access_key_id_encrypted")) {
+      return { rows: [{ ...sesSettings }], rowCount: 1 };
+    }
+    if (q.startsWith("INSERT INTO ses_settings ( id, aws_region, aws_access_key_id_encrypted")) {
+      const [region, keyEnc, secretEnc, keyHint, configured, connStatus, updatedBy, regionChanged] = params as [
+        string, string | null, string | null, string | null, boolean, SesSettingsState["aws_connection_status"], string, boolean,
+      ];
+      sesSettings.aws_region = region;
+      sesSettings.aws_access_key_id_encrypted = keyEnc;
+      sesSettings.aws_secret_access_key_encrypted = secretEnc;
+      sesSettings.aws_access_key_hint = keyHint;
+      sesSettings.aws_credentials_configured = configured;
+      sesSettings.aws_connection_status = connStatus;
+      sesSettings.aws_last_tested_at = null;
+      sesSettings.aws_last_error = null;
+      sesSettings.aws_config_version += 1;
+      if (regionChanged && sesSettings.credentials_configured) {
+        sesSettings.connection_status = "configured";
+        sesSettings.connection_error = null;
+      }
+      sesSettings.updated_at = new Date();
+      sesSettings.updated_by = updatedBy;
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.startsWith("UPDATE ses_settings SET aws_access_key_id_encrypted = NULL")) {
+      sesSettings.aws_access_key_id_encrypted = null;
+      sesSettings.aws_secret_access_key_encrypted = null;
+      sesSettings.aws_access_key_hint = null;
+      sesSettings.aws_credentials_configured = false;
+      sesSettings.aws_connection_status = "not_configured";
+      sesSettings.aws_last_tested_at = null;
+      sesSettings.aws_last_error = null;
+      sesSettings.aws_config_version += 1;
+      sesSettings.updated_at = new Date();
+      sesSettings.updated_by = String(params[0] ?? "");
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.startsWith("UPDATE ses_settings SET aws_connection_status = $1")) {
+      sesSettings.aws_connection_status = params[0] as SesSettingsState["aws_connection_status"];
+      sesSettings.aws_last_error = (params[1] as string | null) ?? null;
+      sesSettings.aws_last_tested_at = new Date();
+      return { rows: [], rowCount: 1 };
     }
     if (q.startsWith("INSERT INTO ses_settings")) {
       const [region, userEnc, passEnc, userHint, configured, connStatus, updatedBy] = params as [
@@ -355,6 +417,9 @@ test("Full domain-wise SES lifecycle, routing isolation, no silent fallback, cac
   let createCalls = 0;
 
   sesMod.setSesClientFactoryForTests(() => ({
+    async getAccount() {
+      return { sendingEnabled: true, productionAccessEnabled: true, max24HourSend: 50000 };
+    },
     async getIdentity(domain: string) {
       const id = awsIdentities.get(domain);
       if (!id) return { exists: false, verifiedForSending: false, dkimTokens: [] };
@@ -615,9 +680,20 @@ test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guar
   };
   const idx001 = pkg.scripts.migrate.indexOf("migrations/001_crm_mail_features.sql");
   const idx002 = pkg.scripts.migrate.indexOf("migrations/002_domain_ses_routing.sql");
+  const idx003 = pkg.scripts.migrate.indexOf("migrations/003_ses_aws_api_credentials.sql");
   assert.ok(idx001 >= 0, "migrate must run 001_crm_mail_features.sql");
   assert.ok(idx002 > idx001, "migrate must run 002_domain_ses_routing.sql strictly AFTER 001");
+  assert.ok(idx003 > idx002, "migrate must run 003_ses_aws_api_credentials.sql strictly AFTER 002");
   assert.ok(pkg.scripts.migrate.includes("ON_ERROR_STOP=1"));
+
+  const m3 = fs.readFileSync(path.join(root, "migrations/003_ses_aws_api_credentials.sql"), "utf8");
+  assert.ok(m3.includes("aws_access_key_id_encrypted"));
+  assert.ok(m3.includes("aws_secret_access_key_encrypted"));
+  assert.ok(m3.includes("aws_credentials_configured"));
+  assert.ok(m3.includes("aws_connection_status"));
+  assert.ok(m3.includes("aws_last_tested_at"));
+  assert.ok(m3.includes("aws_last_error"));
+  assert.ok(m3.includes("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ses_settings TO mailapp"));
 
   const m1 = fs.readFileSync(path.join(root, "migrations/001_crm_mail_features.sql"), "utf8");
   assert.ok(!m1.includes("outbound_mode"), "migration 001 must remain untouched");
@@ -633,10 +709,23 @@ test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guar
   assert.ok(dockerfile.includes("COPY --chown=node:node migrations ./migrations"));
 
   const apiSrc = fs.readFileSync(path.join(root, "api.ts"), "utf8");
-  const sesRoutes = [
+  const superAdminRoutes = [
     'app.get("/v1/ses/settings"',
     'app.put("/v1/ses/settings"',
     'app.post("/v1/ses/test-connection"',
+    'app.put("/v1/ses/aws-credentials"',
+    'app.post("/v1/ses/aws-credentials/test"',
+    'app.delete("/v1/ses/aws-credentials"',
+  ];
+  for (const route of superAdminRoutes) {
+    const idx = apiSrc.indexOf(route);
+    assert.ok(idx >= 0, `Missing route: ${route}`);
+    assert.ok(
+      apiSrc.slice(idx, idx + 220).includes('actorFor(req, ["super_admin"])'),
+      `Missing super_admin guard: ${route}`,
+    );
+  }
+  const sesDomainRoutes = [
     'app.get("/v1/domains/:id/ses"',
     'app.get("/v1/domains/:id/routing"',
     'app.post("/v1/domains/:id/ses/setup"',
@@ -644,7 +733,7 @@ test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guar
     'app.post("/v1/domains/:id/ses/enable"',
     'app.post("/v1/domains/:id/ses/disable"',
   ];
-  for (const route of sesRoutes) {
+  for (const route of sesDomainRoutes) {
     const idx = apiSrc.indexOf(route);
     assert.ok(idx >= 0, `Missing route: ${route}`);
     assert.ok(apiSrc.slice(idx, idx + 220).includes("actorFor(req)"), `Missing admin actorFor(req): ${route}`);
@@ -652,9 +741,13 @@ test("Migration ordering, idempotency, Dockerfile packaging, and admin auth guar
 
   const crmRoutes = fs.readFileSync(path.resolve(root, "../backend/src/routes/crm/mailServer.routes.ts"), "utf8");
   assert.ok(crmRoutes.includes('requireRole("SUPER_ADMIN", "ADMIN")'));
+  assert.ok(crmRoutes.includes('const superAdminOnly = requireRole("SUPER_ADMIN")'));
+  assert.ok(crmRoutes.includes("credentialTestLimiter"));
   for (const p of [
     "/ses/settings",
     "/ses/test-connection",
+    "/ses/aws-credentials",
+    "/ses/aws-credentials/test",
     "/domains/:id/ses",
     "/domains/:id/routing",
     "/domains/:id/ses/setup",
@@ -705,11 +798,14 @@ test("Real Fastify HTTP auth, RBAC, validation, blocker, and redaction checks vi
     });
     assert.equal(noHmac.statusCode, 403);
 
-    // 3. Valid Bearer + HMAC with role=member -> 403 on ALL 9 SES endpoints
-    const protectedEndpoints: Array<{ method: "GET" | "PUT" | "POST"; url: string; payload?: object }> = [
+    // 3. Valid Bearer + HMAC with role=member -> 403 on ALL 12 SES endpoints
+    const protectedEndpoints: Array<{ method: "GET" | "PUT" | "POST" | "DELETE"; url: string; payload?: object }> = [
       { method: "GET", url: "/v1/ses/settings" },
       { method: "PUT", url: "/v1/ses/settings", payload: { awsRegion: "ap-south-1" } },
       { method: "POST", url: "/v1/ses/test-connection" },
+      { method: "PUT", url: "/v1/ses/aws-credentials", payload: { awsRegion: "ap-south-1" } },
+      { method: "POST", url: "/v1/ses/aws-credentials/test" },
+      { method: "DELETE", url: "/v1/ses/aws-credentials" },
       { method: "GET", url: `/v1/domains/${domainUuid}/ses` },
       { method: "GET", url: `/v1/domains/${domainUuid}/routing` },
       { method: "POST", url: `/v1/domains/${domainUuid}/ses/setup` },
@@ -727,24 +823,40 @@ test("Real Fastify HTTP auth, RBAC, validation, blocker, and redaction checks vi
       assert.equal(res.statusCode, 403, `Expected 403 for member on ${ep.method} ${ep.url}`);
     }
 
-    // 4. Admin can read global SES settings (no secrets exposed)
+    // 3b. Valid Bearer + HMAC with role=admin -> 403 on ALL 6 credential endpoints (SUPER_ADMIN only!)
+    for (const ep of protectedEndpoints.slice(0, 6)) {
+      const res = await app.inject({
+        method: ep.method,
+        url: ep.url,
+        headers: signHeaders(ep.method, ep.url, "admin"),
+        ...(ep.payload ? { payload: ep.payload } : {}),
+      });
+      assert.equal(res.statusCode, 403, `Expected 403 for admin on credential endpoint ${ep.method} ${ep.url}`);
+    }
+
+    // 4. Super Admin can read global SES settings (no secrets exposed)
     const getSettings = await app.inject({
       method: "GET",
       url: "/v1/ses/settings",
-      headers: signHeaders("GET", "/v1/ses/settings", "admin"),
+      headers: signHeaders("GET", "/v1/ses/settings", "super_admin"),
     });
     assert.equal(getSettings.statusCode, 200);
     const body = getSettings.json() as Record<string, unknown>;
     assert.equal(body.encryptionKeyConfigured, true);
     assert.equal(body.credentialsConfigured, false);
+    assert.equal(body.awsCredentialsConfigured, false);
     assert.ok(!("smtpPassword" in body));
     assert.ok(!("smtp_password_encrypted" in body));
+    assert.ok(!("awsAccessKeyId" in body));
+    assert.ok(!("awsSecretAccessKey" in body));
+    assert.ok(!("aws_access_key_id_encrypted" in body));
+    assert.ok(!("aws_secret_access_key_encrypted" in body));
 
-    // 5. Validation errors: invalid AWS region & partial SMTP credentials -> 400
+    // 5. Validation errors: invalid AWS region & partial SMTP/AWS API credentials -> 400
     const badRegion = await app.inject({
       method: "PUT",
       url: "/v1/ses/settings",
-      headers: signHeaders("PUT", "/v1/ses/settings", "admin"),
+      headers: signHeaders("PUT", "/v1/ses/settings", "super_admin"),
       payload: { awsRegion: "invalid-region!!" },
     });
     assert.equal(badRegion.statusCode, 400);
@@ -752,10 +864,18 @@ test("Real Fastify HTTP auth, RBAC, validation, blocker, and redaction checks vi
     const partialCreds = await app.inject({
       method: "PUT",
       url: "/v1/ses/settings",
-      headers: signHeaders("PUT", "/v1/ses/settings", "admin"),
+      headers: signHeaders("PUT", "/v1/ses/settings", "super_admin"),
       payload: { awsRegion: "ap-south-1", smtpUsername: "AKIAIOSFODNN7EXAMPLE" },
     });
     assert.equal(partialCreds.statusCode, 400);
+
+    const partialAwsCreds = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("PUT", "/v1/ses/aws-credentials", "super_admin"),
+      payload: { awsRegion: "ap-south-1", awsAccessKeyId: "AKIAIOSFODNN7EXAMPLE" },
+    });
+    assert.equal(partialAwsCreds.statusCode, 400);
 
     // 6. Enable SES on unverified negbuy.tech -> 409 with exact blockers[]
     const blockedEnable = await app.inject({
@@ -786,6 +906,246 @@ test("Real Fastify HTTP auth, RBAC, validation, blocker, and redaction checks vi
     assert.equal(routingRes.statusCode, 200);
     assert.equal((routingRes.json() as { outboundMode: string }).outboundMode, "POSTFIX");
   } finally {
+    await app.close();
+    h.restore();
+  }
+});
+
+test("Centralized AWS IAM API credentials: encryption, DB preference, no env fallback on decrypt failure, rate limiting, and domain setup", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createHmac } = require("node:crypto") as typeof import("node:crypto");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { buildApiApp, resetRateLimitsForTests } = require("../api") as typeof import("../api");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const cfgMod = require("../config") as typeof import("../config");
+
+  const h = createInMemoryHarness();
+  const prevEnvId = process.env.AWS_ACCESS_KEY_ID;
+  const prevEnvSecret = process.env.AWS_SECRET_ACCESS_KEY;
+  process.env.AWS_ACCESS_KEY_ID = "AKIAENVFALLBACK12345";
+  process.env.AWS_SECRET_ACCESS_KEY = "envSecretKeyThatShouldNotBeUsedWhenDbConfigured";
+
+  const seenCreds: Array<{ accessKeyId: string; secretAccessKey: string } | undefined> = [];
+  let getAccountErr: Error | null = null;
+
+  sesMod.setSesClientFactoryForTests((_region, creds) => {
+    seenCreds.push(creds);
+    return {
+      async getAccount() {
+        if (getAccountErr) throw getAccountErr;
+        return { sendingEnabled: true, productionAccessEnabled: false, max24HourSend: 200 };
+      },
+      async getIdentity() {
+        return {
+          exists: true,
+          verifiedForSending: false,
+          verificationStatus: "PENDING",
+          dkimStatus: "PENDING",
+          dkimTokens: ["dbtok1", "dbtok2", "dbtok3"],
+        };
+      },
+      async createIdentity() {},
+    };
+  });
+
+  const app = buildApiApp({ logger: false });
+  resetRateLimitsForTests();
+  const signHeaders = (method: string, url: string, role: string, actor = "super-1") => {
+    const ts = Date.now().toString();
+    const sig = createHmac("sha256", process.env.CRM_IDENTITY_SECRET!)
+      .update(`${ts}\n${method}\n${url}\n${actor}\n${role}`)
+      .digest("hex");
+    return {
+      authorization: `Bearer ${process.env.API_TOKEN}`,
+      "x-crm-actor": actor,
+      "x-crm-role": role,
+      "x-crm-timestamp": ts,
+      "x-crm-signature": sig,
+    };
+  };
+
+  try {
+    // Sanitize AWS secret fragments cleanly (including Signature, SessionToken, Bearer, Authorization)
+    const cleanErr = sesMod.sanitizeSesError(
+      new Error("Failed with accessKeyId=AKIAIOSFODNN7EXAMPLE secretAccessKey=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY x-amz-security-token=AQoDYXdzEJr12345 signature=deadbeef1234 Authorization: AWS4-HMAC-SHA256 abc Bearer tok123"),
+    );
+    assert.ok(!cleanErr.includes("AKIAIOSFODNN7EXAMPLE"));
+    assert.ok(!cleanErr.includes("wJalrXUtnFEMI"));
+    assert.ok(!cleanErr.includes("AQoDYXdzEJr12345"));
+    assert.ok(!cleanErr.includes("deadbeef1234"));
+    assert.ok(!cleanErr.includes("AWS4-HMAC-SHA256"));
+    assert.ok(!cleanErr.includes("tok123"));
+
+    // AES-256-GCM decrypt rejects truncated auth tag and invalid IV length
+    const validEnc = sesMod.encryptSesSecret("top-secret-value");
+    const [ver, ivB64, tagB64, dataB64] = validEnc.split(":");
+    const truncTag = Buffer.from(tagB64!, "base64").subarray(0, 8).toString("base64");
+    assert.throws(() => sesMod.decryptSesSecret(`${ver}:${ivB64}:${truncTag}:${dataB64}`), /tag length/i);
+    const shortIv = Buffer.from(ivB64!, "base64").subarray(0, 8).toString("base64");
+    assert.throws(() => sesMod.decryptSesSecret(`${ver}:${shortIv}:${tagB64}:${dataB64}`), /iv length/i);
+
+    // Invalid AWS region does NOT reflect arbitrary input back in error message
+    const badRegionSecret = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("PUT", "/v1/ses/aws-credentials", "super_admin"),
+      payload: { awsRegion: "mySecretPastedInRegion123" },
+    });
+    assert.equal(badRegionSecret.statusCode, 400);
+    assert.ok(!badRegionSecret.body.includes("mySecretPastedInRegion123"));
+
+    // Whitespace-only secretAccessKey is rejected as partial/missing credentials
+    const wsSecret = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("PUT", "/v1/ses/aws-credentials", "super_admin"),
+      payload: { awsRegion: "ap-south-1", awsAccessKeyId: "AKIADBCONFIG12345678", awsSecretAccessKey: "   " },
+    });
+    assert.equal(wsSecret.statusCode, 400);
+
+    // Save SMTP first so we verify AWS API save/delete never touches SMTP settings.
+    await sesMod.saveGlobalSesConfig({
+      awsRegion: "ap-south-1",
+      smtpUsername: "AKIASMTPUSER12345678",
+      smtpPassword: "SmtpPasswordSecret123!",
+      actorId: "super-1",
+    });
+
+    // Before DB AWS API keys exist, source reports environment_fallback.
+    const before = await sesMod.getGlobalSesStatus();
+    assert.equal(before.awsCredentialsConfigured, false);
+    assert.equal(before.awsCredentialSource, "environment_fallback");
+
+    // Save AWS IAM API credentials via HTTP PUT as super_admin.
+    const saveRes = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("PUT", "/v1/ses/aws-credentials", "super_admin"),
+      payload: {
+        awsRegion: "ap-south-1",
+        awsAccessKeyId: "AKIADBCONFIG12345678",
+        awsSecretAccessKey: "DbSecretAccessKeyValue1234567890ABCDEF",
+      },
+    });
+    assert.equal(saveRes.statusCode, 200);
+    const savedJson = saveRes.json() as Record<string, unknown>;
+    assert.equal(savedJson.awsCredentialsConfigured, true);
+    assert.equal(savedJson.awsCredentialSource, "database");
+    assert.equal(savedJson.awsAccessKeyHint, "AKIA****5678");
+    assert.equal(savedJson.credentialsConfigured, true, "SMTP config must remain untouched");
+    assert.ok(!JSON.stringify(savedJson).includes("AKIADBCONFIG12345678"));
+    assert.ok(!JSON.stringify(savedJson).includes("DbSecretAccessKeyValue1234567890ABCDEF"));
+    assert.ok(h.sesSettings.aws_access_key_id_encrypted?.startsWith("v1:"));
+    assert.ok(h.sesSettings.aws_secret_access_key_encrypted?.startsWith("v1:"));
+
+    // AWS API test uses DB credentials (NOT env fallback!) and marks healthy.
+    const testOk = await app.inject({
+      method: "POST",
+      url: "/v1/ses/aws-credentials/test",
+      headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin"),
+    });
+    assert.equal(testOk.statusCode, 200);
+    assert.equal((testOk.json() as { credentialSource: string }).credentialSource, "database");
+    assert.equal(seenCreds[seenCreds.length - 1]?.accessKeyId, "AKIADBCONFIG12345678");
+    assert.equal(h.sesSettings.aws_connection_status, "healthy");
+
+    // Domain SES setup uses DB credentials automatically.
+    await sesMod.setupDomainSesIdentity("dom-evaflux", "evaflux.com");
+    assert.equal(seenCreds[seenCreds.length - 1]?.accessKeyId, "AKIADBCONFIG12345678");
+
+    // Invalid AWS credentials error -> 502 + sanitized error + status='failed'.
+    getAccountErr = new Error("The security token included in the request is invalid.");
+    const testFail = await app.inject({
+      method: "POST",
+      url: "/v1/ses/aws-credentials/test",
+      headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin"),
+    });
+    assert.equal(testFail.statusCode, 502);
+    assert.equal(h.sesSettings.aws_connection_status, "failed");
+    assert.ok(
+      (testFail.json() as { error: string }).error.includes("security token included in the request is invalid"),
+    );
+    getAccountErr = null;
+
+    // Decryption failure MUST NOT silently fall back to env vars!
+    const prevKey = cfgMod.config.MAIL_SES_ENCRYPTION_KEY;
+    cfgMod.config.MAIL_SES_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await assert.rejects(() => sesMod.resolveAwsApiCredentials(), /decrypt/i);
+    const prevSeenLen = seenCreds.length;
+    const decryptFailTest = await sesMod.testAwsSesApiConnection();
+    assert.equal(decryptFailTest.ok, false);
+    assert.equal(decryptFailTest.credentialSource, "database");
+    assert.equal(seenCreds.length, prevSeenLen, "Must NOT invoke AWS SDK with env fallback on DB decrypt failure");
+    cfgMod.config.MAIL_SES_ENCRYPTION_KEY = prevKey;
+
+    // Rate limiting on POST /v1/ses/aws-credentials/test returns 429 after 10 attempts per actor.
+    resetRateLimitsForTests();
+    for (let i = 0; i < 10; i++) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/v1/ses/aws-credentials/test",
+        headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin", "rate-user"),
+      });
+      assert.equal(r.statusCode, 200);
+    }
+    const limited = await app.inject({
+      method: "POST",
+      url: "/v1/ses/aws-credentials/test",
+      headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin", "rate-user"),
+    });
+    assert.equal(limited.statusCode, 429);
+    assert.ok(limited.headers["retry-after"]);
+
+    // Global rate limit ceiling blocks rotating actor headers after 20 total attempts across actors.
+    for (let i = 0; i < 10; i++) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/v1/ses/aws-credentials/test",
+        headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin", `actor-rot-${i}`),
+      });
+      assert.equal(r.statusCode, 200);
+    }
+    const globalLimited = await app.inject({
+      method: "POST",
+      url: "/v1/ses/aws-credentials/test",
+      headers: signHeaders("POST", "/v1/ses/aws-credentials/test", "super_admin", "actor-rot-final"),
+    });
+    assert.equal(globalLimited.statusCode, 429);
+
+    // Key rotation in same region clears stale aws_last_tested_at and leaves SMTP connection_status='healthy' untouched.
+    h.sesSettings.connection_status = "healthy";
+    h.sesSettings.aws_last_tested_at = new Date();
+    const rotRes = await app.inject({
+      method: "PUT",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("PUT", "/v1/ses/aws-credentials", "super_admin"),
+      payload: {
+        awsRegion: "ap-south-1",
+        awsAccessKeyId: "AKIAROTATED123456789",
+        awsSecretAccessKey: "RotatedSecretAccessKeyValue1234567890",
+      },
+    });
+    assert.equal(rotRes.statusCode, 200);
+    assert.equal(h.sesSettings.aws_last_tested_at, null, "Rotation must clear stale AWS test timestamp");
+    assert.equal(h.sesSettings.connection_status, "healthy", "Same-region key rotation must NOT alter SMTP status");
+
+    // Delete AWS API creds preserves SMTP config and reverts source to environment_fallback.
+    const delRes = await app.inject({
+      method: "DELETE",
+      url: "/v1/ses/aws-credentials",
+      headers: signHeaders("DELETE", "/v1/ses/aws-credentials", "super_admin"),
+    });
+    assert.equal(delRes.statusCode, 200);
+    const afterDel = delRes.json() as Record<string, unknown>;
+    assert.equal(afterDel.awsCredentialsConfigured, false);
+    assert.equal(afterDel.awsCredentialSource, "environment_fallback");
+    assert.equal(afterDel.credentialsConfigured, true, "SMTP credentials must survive AWS API delete");
+  } finally {
+    if (prevEnvId === undefined) delete process.env.AWS_ACCESS_KEY_ID;
+    else process.env.AWS_ACCESS_KEY_ID = prevEnvId;
+    if (prevEnvSecret === undefined) delete process.env.AWS_SECRET_ACCESS_KEY;
+    else process.env.AWS_SECRET_ACCESS_KEY = prevEnvSecret;
+    resetRateLimitsForTests();
     await app.close();
     h.restore();
   }

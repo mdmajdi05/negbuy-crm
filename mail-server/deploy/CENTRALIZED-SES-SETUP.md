@@ -36,7 +36,7 @@ Executed automatically **after** `migrations/001_crm_mail_features.sql` by `npm 
 | `ses_last_verified_at` | `timestamptz` | `NULL` | Last live AWS check timestamp |
 | `ses_setup_error` | `text` | `NULL` | Redacted latest setup/verification error |
 
-### New Table: `ses_settings` (singleton `id = 1`)
+### Extended Table: `ses_settings` (singleton `id = 1`, migrations `002` + `003`)
 | Column | Type | Purpose |
 | --- | --- | --- |
 | `id` | `integer PK` | Always `1` (`CHECK (id = 1)`) |
@@ -44,11 +44,19 @@ Executed automatically **after** `migrations/001_crm_mail_features.sql` by `npm 
 | `smtp_username_encrypted` | `text` | AES-256-GCM encrypted SMTP username |
 | `smtp_password_encrypted` | `text` | AES-256-GCM encrypted SMTP password |
 | `smtp_username_hint` | `text` | Safe masked display hint (e.g., `AKIA****MPLE`) |
-| `credentials_configured` | `boolean NOT NULL` | `true` once encrypted username + password exist |
+| `credentials_configured` | `boolean NOT NULL` | `true` once encrypted SMTP username + password exist |
 | `connection_status` | `text NOT NULL` | `not_configured \| configured \| healthy \| failed` |
 | `connection_error` | `text` | Redacted last SMTP `verify()` failure reason |
-| `last_tested_at` | `timestamptz` | Last connection test timestamp |
-| `config_version` | `integer NOT NULL` | Incremented on every save to invalidate cached SMTP transport |
+| `last_tested_at` | `timestamptz` | Last SMTP connection test timestamp |
+| `config_version` | `integer NOT NULL` | Incremented on every SMTP save to invalidate cached SMTP transport |
+| `aws_access_key_id_encrypted` | `text` | *(003)* AES-256-GCM encrypted AWS IAM Access Key ID |
+| `aws_secret_access_key_encrypted` | `text` | *(003)* AES-256-GCM encrypted AWS IAM Secret Access Key |
+| `aws_access_key_hint` | `text` | *(003)* Safe masked display hint (e.g., `AKIA****5678`) |
+| `aws_credentials_configured` | `boolean NOT NULL` | *(003)* `true` once encrypted IAM API credentials exist |
+| `aws_connection_status` | `text NOT NULL` | *(003)* `not_configured \| configured \| healthy \| failed` |
+| `aws_last_tested_at` | `timestamptz` | *(003)* Last `ses:GetAccount` API connection test timestamp |
+| `aws_last_error` | `text` | *(003)* Redacted last AWS SES API failure reason |
+| `aws_config_version` | `integer NOT NULL` | *(003)* Incremented on AWS API save/rotation/delete |
 | `updated_at` / `updated_by` | `timestamptz` / `text` | Last modifier metadata |
 
 Conditional least-privilege grants apply automatically when role `mailapp` exists. Domain status updates and SES DKIM CNAME persistence (`source = 'ses'`, `required = false`) execute atomically inside a PostgreSQL transaction.
@@ -82,19 +90,27 @@ Never expose `MAIL_SES_ENCRYPTION_KEY` or SES SMTP credentials in frontend code,
 
 ## 5. API Endpoints
 
-All Mail Server routes require Bearer token + signed HMAC `actorFor(req)` (`admin` / `super_admin`). All CRM proxy routes under `/api/v1/mail/...` require `requireAuth`, `requireModule("CRM")`, `requireRole("SUPER_ADMIN", "ADMIN")`, and `requireFeature("mail:domains")`.
+All Mail Server routes require Bearer token + signed HMAC `actorFor(req)`. Credential configuration and test endpoints are restricted strictly to **`SUPER_ADMIN`** (`super_admin`) with rate limiting (`10` test requests / `15` min). Domain-level SES identity & routing endpoints remain available to `ADMIN` and `SUPER_ADMIN` and never expose credentials.
 
-| Mail Server Route | CRM Proxy Route | Method | Description |
-| --- | --- | --- | --- |
-| `/v1/ses/settings` | `/api/v1/mail/ses/settings` | `GET` | Global SES config status (no secrets) |
-| `/v1/ses/settings` | `/api/v1/mail/ses/settings` | `PUT` | Save region & optional encrypted SMTP creds; invalidates transport cache |
-| `/v1/ses/test-connection` | `/api/v1/mail/ses/test-connection` | `POST` | `STARTTLS` SMTP `verify()` against SES endpoint |
-| `/v1/domains/:id/ses` | `/api/v1/mail/domains/:id/ses` | `GET` | Domain identity status, 3 DKIM CNAMEs, timestamps & enable blockers |
-| `/v1/domains/:id/routing` | `/api/v1/mail/domains/:id/routing` | `GET` | Domain `outboundMode` and readiness summary |
-| `/v1/domains/:id/ses/setup` | `/api/v1/mail/domains/:id/ses/setup` | `POST` | `GetEmailIdentity`; creates only if missing; saves 3 real CNAMEs transactionally |
-| `/v1/domains/:id/ses/verify` | `/api/v1/mail/domains/:id/ses/verify` | `POST` | Pulls live AWS verification & DKIM status and updates DB transactionally |
-| `/v1/domains/:id/ses/enable` | `/api/v1/mail/domains/:id/ses/enable` | `POST` | Validates all requirements (`409` + `blockers[]` if unmet); sets `outbound_mode='SES'` |
-| `/v1/domains/:id/ses/disable` | `/api/v1/mail/domains/:id/ses/disable` | `POST` | Reverts `outbound_mode='POSTFIX'` immediately; preserves identity & creds |
+| Mail Server Route | CRM Proxy Route | Method | Role | Description |
+| --- | --- | --- | --- | --- |
+| `/v1/ses/settings` | `/api/v1/mail/ses/settings` | `GET` | `SUPER_ADMIN` | Global SMTP + AWS API config status (masked hints only; no secrets) |
+| `/v1/ses/settings` | `/api/v1/mail/ses/settings` | `PUT` | `SUPER_ADMIN` | Save region & optional encrypted SMTP creds; invalidates transport cache |
+| `/v1/ses/test-connection` | `/api/v1/mail/ses/test-connection` | `POST` | `SUPER_ADMIN` | Rate-limited `STARTTLS` SMTP `verify()` against SES endpoint |
+| `/v1/ses/aws-credentials` | `/api/v1/mail/ses/aws-credentials` | `PUT` | `SUPER_ADMIN` | Save or rotate encrypted AWS IAM API credentials (preserves SMTP config) |
+| `/v1/ses/aws-credentials/test` | `/api/v1/mail/ses/aws-credentials/test` | `POST` | `SUPER_ADMIN` | Rate-limited real `ses:GetAccount` check against AWS SESv2 API |
+| `/v1/ses/aws-credentials` | `/api/v1/mail/ses/aws-credentials` | `DELETE` | `SUPER_ADMIN` | Delete saved DB AWS API creds (preserves SMTP config & domain routing) |
+| `/v1/domains/:id/ses` | `/api/v1/mail/domains/:id/ses` | `GET` | `ADMIN` / `SUPER_ADMIN` | Domain identity status, 3 DKIM CNAMEs, timestamps & enable blockers |
+| `/v1/domains/:id/routing` | `/api/v1/mail/domains/:id/routing` | `GET` | `ADMIN` / `SUPER_ADMIN` | Domain `outboundMode` and readiness summary |
+| `/v1/domains/:id/ses/setup` | `/api/v1/mail/domains/:id/ses/setup` | `POST` | `ADMIN` / `SUPER_ADMIN` | `GetEmailIdentity`; creates only if missing; saves 3 real CNAMEs transactionally |
+| `/v1/domains/:id/ses/verify` | `/api/v1/mail/domains/:id/ses/verify` | `POST` | `ADMIN` / `SUPER_ADMIN` | Pulls live AWS verification & DKIM status and updates DB transactionally |
+| `/v1/domains/:id/ses/enable` | `/api/v1/mail/domains/:id/ses/enable` | `POST` | `ADMIN` / `SUPER_ADMIN` | Validates all requirements (`409` + `blockers[]` if unmet); sets `outbound_mode='SES'` |
+| `/v1/domains/:id/ses/disable` | `/api/v1/mail/domains/:id/ses/disable` | `POST` | `ADMIN` / `SUPER_ADMIN` | Reverts `outbound_mode='POSTFIX'` immediately; preserves identity & creds |
+
+### AWS API Credential Resolution Order
+1. **Encrypted PostgreSQL credentials** (`ses_settings.aws_credentials_configured = true`) — decrypted strictly inside `mail-server/ses.ts` using `MAIL_SES_ENCRYPTION_KEY`. If decryption fails, returns HTTP `503` / failed test immediately and **never silently falls back to environment variables**.
+2. **Environment fallback** (only when `aws_credentials_configured = false`) — uses the default AWS SDK credential chain so existing deployments keep working during migration.
+3. **Never uses SMTP credentials** as AWS IAM API credentials.
 
 ---
 
@@ -114,10 +130,10 @@ All Mail Server routes require Bearer token + signed HMAC `actorFor(req)` (`admi
 ## 7. Deployment Sequence (Safe Migration Order)
 
 ```bash
-# 1. Back up PostgreSQL first
-pg_dump -Fc "$DATABASE_URL" -f "mailserver-pre-002-$(date +%F-%H%M).dump"
+# 1. Back up PostgreSQL first (preserves existing SMTP settings & domains)
+pg_dump -Fc "$DATABASE_URL" -f "mailserver-pre-003-$(date +%F-%H%M).dump"
 
-# 2. Run ordered idempotent migrations (001 -> 002)
+# 2. Run ordered idempotent migrations (001 -> 002 -> 003)
 cd mail-server
 npm run migrate
 
@@ -125,15 +141,32 @@ npm run migrate
 # Docker: docker compose -f docker-compose.yml up -d --build
 ```
 
+### Safe Migration From Environment Variables to Encrypted DB Credentials
+1. Keep existing `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in `mail-server/.env` initially. Do **not** regenerate `MAIL_SES_ENCRYPTION_KEY`.
+2. Deploy migration `003` and the updated services. Confirm `SMTP Configuration` stays **Healthy** and existing domains stay on their current routes.
+3. As **Super Admin**, open **CRM → Mail Server → Domains & DNS → Global Amazon SES Settings → B. AWS API Configuration**.
+4. Enter the new least-privilege IAM user's Access Key ID & Secret Access Key and click **Save AWS API Configuration**.
+5. Click **Test AWS API Connection** (`ses:GetAccount`). Only after it reports **healthy**, optionally remove stale `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` from `mail-server/.env`.
+
+### Credential Rotation & Rollback
+- **Rotate keys:** Click **Update/Rotate Credentials** in Section B (or **Save SMTP Configuration** in Section A), confirm the replacement dialog, and immediately click **Test AWS API Connection** / **Test SMTP Connection**.
+- **Rollback to env fallback:** Click **Remove Saved Keys** in Section B (clears only the DB AWS API keys while preserving SMTP settings & domain routing).
+
 ---
 
-## 8. Future AWS Configuration Steps (Owner Action — Documented Only)
+## 8. Owner IAM Setup (Least-Privilege Policy)
 
-1. Attach a least-privilege IAM role to the Mail Server host (no hardcoded IAM keys):
+1. Attach this minimal IAM policy (either via an EC2/ECS IAM role or a dedicated IAM user whose Access Key ID + Secret Access Key are saved in **Global Amazon SES Settings → B. AWS API Configuration** — never grant `AdministratorAccess`):
    ```json
    {
      "Version": "2012-10-17",
      "Statement": [
+       {
+         "Sid": "NegbuyMailServerSesAccountCheck",
+         "Effect": "Allow",
+         "Action": ["ses:GetAccount"],
+         "Resource": "*"
+       },
        {
          "Sid": "NegbuyMailServerSesIdentityManagement",
          "Effect": "Allow",
@@ -143,9 +176,9 @@ npm run migrate
      ]
    }
    ```
-   *(Optionally scope `Resource` to `arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/*`.)*
-2. Generate one global **SES SMTP credential pair** in **AWS Console → Amazon SES → SMTP settings** for your chosen region.
-3. Add `MAIL_SES_ENCRYPTION_KEY` (`openssl rand -hex 32`) to Mail Server `.env` and restart.
+   *(Optionally scope identity actions to `arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/*`.)*
+2. Keep your existing global **SES SMTP credential pair** (separate from the IAM API keys above) in **Section A. SMTP Configuration**.
+3. Keep `MAIL_SES_ENCRYPTION_KEY` in `mail-server/.env` (never regenerate it unless re-entering both SMTP and AWS API credentials).
 4. Request **SES Production Access** (outside Sandbox) before enabling SES for customer domains.
 5. In **CRM → Mail Server → Domains & DNS**:
    - Enter AWS region + SMTP credentials → **Save Configuration** → **Test Connection**.

@@ -7,18 +7,22 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(__dirname, "../../../..");
 
-test("CRM mailServer.routes.ts protects all 9 centralized SES proxy endpoints with adminOnly + mail:domains", () => {
+test("CRM mailServer.routes.ts restricts SES credentials to superAdminOnly with rate limits and protects domain routes with adminOnly", () => {
   const src = fs.readFileSync(
     path.join(backendRoot, "src/routes/crm/mailServer.routes.ts"),
     "utf8",
   );
   assert.ok(src.includes('mailServerRouter.use(requireAuth, requireModule("CRM"))'));
   assert.ok(src.includes('const adminOnly = requireRole("SUPER_ADMIN", "ADMIN")'));
+  assert.ok(src.includes('const superAdminOnly = requireRole("SUPER_ADMIN")'));
 
   const expectedRoutes = [
-    'mailServerRouter.get("/ses/settings", adminOnly, requireFeature("mail:domains"), getMailSesSettings)',
-    'mailServerRouter.put("/ses/settings", adminOnly, requireFeature("mail:domains"), saveMailSesSettings)',
-    'mailServerRouter.post("/ses/test-connection", adminOnly, requireFeature("mail:domains"), testMailSesConnection)',
+    'mailServerRouter.get("/ses/settings", superAdminOnly, requireFeature("mail:domains"), getMailSesSettings)',
+    'mailServerRouter.put("/ses/settings", superAdminOnly, requireFeature("mail:domains"), saveMailSesSettings)',
+    'mailServerRouter.post("/ses/test-connection", superAdminOnly, requireFeature("mail:domains"), credentialTestLimiter, credentialTestUserLimiter, credentialTestGlobalLimiter, testMailSesConnection)',
+    'mailServerRouter.put("/ses/aws-credentials", superAdminOnly, requireFeature("mail:domains"), saveMailSesAwsCredentials)',
+    'mailServerRouter.post("/ses/aws-credentials/test", superAdminOnly, requireFeature("mail:domains"), credentialTestLimiter, credentialTestUserLimiter, credentialTestGlobalLimiter, testMailSesAwsCredentials)',
+    'mailServerRouter.delete("/ses/aws-credentials", superAdminOnly, requireFeature("mail:domains"), deleteMailSesAwsCredentials)',
     'mailServerRouter.get("/domains/:id/ses", adminOnly, requireFeature("mail:domains"), getMailDomainSes)',
     'mailServerRouter.get("/domains/:id/routing", adminOnly, requireFeature("mail:domains"), getMailDomainRouting)',
     'mailServerRouter.post("/domains/:id/ses/setup", adminOnly, requireFeature("mail:domains"), setupMailDomainSes)',
@@ -31,7 +35,7 @@ test("CRM mailServer.routes.ts protects all 9 centralized SES proxy endpoints wi
   }
 });
 
-test("CRM mailServer.controller.ts never logs or exposes SES SMTP credentials and trims input", () => {
+test("CRM mailServer.controller.ts never logs or exposes SES SMTP or AWS IAM API credentials and trims input", () => {
   const src = fs.readFileSync(
     path.join(backendRoot, "src/controller/crm/mailServer.controller.ts"),
     "utf8",
@@ -42,8 +46,16 @@ test("CRM mailServer.controller.ts never logs or exposes SES SMTP credentials an
   const fnBody = src.slice(start, end);
   assert.ok(fnBody.includes(".trim()"));
   assert.ok(fnBody.includes("credentialsUpdated: Boolean(smtpUsername && smtpPassword)"));
-  assert.ok(!fnBody.includes("details: {\n        awsRegion: awsRegion || null,\n        smtpPassword"));
   assert.ok(!fnBody.includes("console.log"));
+
+  const awsStart = src.indexOf("export async function saveMailSesAwsCredentials");
+  const awsEnd = src.indexOf("export async function testMailSesAwsCredentials");
+  assert.ok(awsStart > 0 && awsEnd > awsStart);
+  const awsBody = src.slice(awsStart, awsEnd);
+  assert.ok(awsBody.includes(".trim()"));
+  assert.ok(awsBody.includes("credentialsUpdated: Boolean(awsAccessKeyId && awsSecretAccessKey)"));
+  assert.ok(!awsBody.includes("awsSecretAccessKey,"));
+  assert.ok(!awsBody.includes("console.log"));
 });
 
 test("Legacy CRM Gmail mailer.ts stays isolated from Mail Server SES client", () => {

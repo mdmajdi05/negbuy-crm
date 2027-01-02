@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   useDeleteMailDomainDnsMutation,
+  useDeleteMailSesAwsCredentialsMutation,
   useDisableMailDomainSesMutation,
   useEnableMailDomainSesMutation,
   useGetMailDomainRoutingQuery,
   useGetMailDomainSesQuery,
   useGetMailSesSettingsQuery,
+  useSaveMailSesAwsCredentialsMutation,
   useSaveMailSesSettingsMutation,
   useSetupMailDomainSesMutation,
   useStartMailInboundTestMutation,
   useStartMailOutboundTestMutation,
   useStartMailReplyTestMutation,
   useSyncMailboxesWithCrmMutation,
+  useTestMailSesAwsCredentialsMutation,
   useTestMailSesConnectionMutation,
   useUpdateMailMailboxMutation,
   useVerifyMailDomainSesMutation,
@@ -31,6 +34,9 @@ describe("mailApi hooks", () => {
     expect(typeof useGetMailSesSettingsQuery).toBe("function");
     expect(typeof useSaveMailSesSettingsMutation).toBe("function");
     expect(typeof useTestMailSesConnectionMutation).toBe("function");
+    expect(typeof useSaveMailSesAwsCredentialsMutation).toBe("function");
+    expect(typeof useTestMailSesAwsCredentialsMutation).toBe("function");
+    expect(typeof useDeleteMailSesAwsCredentialsMutation).toBe("function");
     expect(typeof useGetMailDomainSesQuery).toBe("function");
     expect(typeof useGetMailDomainRoutingQuery).toBe("function");
     expect(typeof useSetupMailDomainSesMutation).toBe("function");

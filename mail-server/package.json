@@ -6,7 +6,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx watch index.ts",
-    "migrate": "psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql && psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/002_domain_ses_routing.sql",
+    "migrate": "psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/001_crm_mail_features.sql && psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/002_domain_ses_routing.sql && psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f migrations/003_ses_aws_api_credentials.sql",
     "test": "tsx --test tests/ses-routing.test.ts"
   },
   "keywords": [],
